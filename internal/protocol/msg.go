@@ -1,5 +1,9 @@
 package protocol
 
+const Revision = 5
+const MsgHello uint16 = 29
+const Incompatible = -32008
+
 // Message types: Client → Server (requests)
 const (
 	MsgConnect uint16 = 1 // Connect to SSH host

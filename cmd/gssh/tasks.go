@@ -120,6 +120,7 @@ func handleExecution(mode, dest string, args []string) error {
 		fs.StringVar(&p.TaskID, "task-id", "", "Stable user-provided task ID")
 		fs.StringVar(&p.Cwd, "cwd", "", "Working directory")
 		fs.IntVar(&p.Timeout, "t", 0, "Command timeout in seconds")
+		fs.BoolVar(&p.NoLog, "no-log", false, "Return one foreground result without retaining output")
 		fs.BoolVar(&p.Detach, "detach", false, "Submit a background task")
 		fs.BoolVar(&p.Stream, "stream", false, "Stream raw output")
 		fs.BoolVar(&raw, "raw", false, "Raw output")
@@ -143,6 +144,9 @@ func handleExecution(mode, dest string, args []string) error {
 	if !connectOnly {
 		if fs.NArg() == 0 || joinCommandArgs(fs.Args()) == "" {
 			return fmt.Errorf("command required")
+		}
+		if p.NoLog && (p.Detach || p.Stream) {
+			return fmt.Errorf("--no-log requires a foreground result")
 		}
 		if p.Detach && (raw || p.Stream || p.Tail != 0 || p.MaxOutput != 0) || p.Stream && (p.Tail != 0 || p.MaxOutput != 0) {
 			return fmt.Errorf("use output limits with foreground results or logs, and --detach without --stream or --raw")
@@ -196,7 +200,7 @@ func handleExecution(mode, dest string, args []string) error {
 		fmt.Fprintf(os.Stderr, "Task ID: %s\n", p.TaskID)
 	}
 	// A raw pipe without a requested bound must not silently drop its prefix.
-	if raw && p.Tail == 0 && p.MaxOutput == 0 {
+	if raw && !p.NoLog && p.Tail == 0 && p.MaxOutput == 0 {
 		p.Stream = true
 	}
 	if p.Detach {
@@ -301,7 +305,7 @@ func handleTask(mode string, args []string) error {
 
 func requestPage(method uint16, p any, stream bool, deadline time.Duration) (protocol.Page, error) {
 	var page protocol.Page
-	conn, err := dialDaemon()
+	conn, err := checkedDial(method)
 	if err != nil {
 		return page, err
 	}

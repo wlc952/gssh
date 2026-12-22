@@ -59,3 +59,7 @@ Batch workers process a bounded number of hosts concurrently and publish results
 SCP-style transfers use a dedicated SFTP channel on an existing SSH session. Directory sync checks content with SHA-256 before skipping size and whole-second mtime matches. A verified strict prefix permits resume. Downloads use platform-specific safe filesystem helpers. The `-t` or `--timeout` option, explicit cancellation and disconnect close the transfer channel independently of the shared transport. Transfer IDs share the active command namespace. Completed transfers do not create command history.
 
 See [README.md](README.md) for usage and [SCENARIOS.md](SCENARIOS.md) for client workflows.
+
+## Resource policy
+
+Clients negotiate an RPC revision before sending a command on the same socket. An incompatible daemon can still receive a stop request. Foreground private output uses a bounded in-memory ring accessible only to the submitting request. The manager accounts for local log records including headers, rejects excess concurrency, and evicts old terminal output without freeing task identities. See README for defaults.

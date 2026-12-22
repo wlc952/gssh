@@ -64,7 +64,7 @@ func help() helpDocument {
 		{"--cwd", "string", "", "Working directory"},
 	}, results...)
 	command := append([]helpFlag{
-		id, {"--detach", "bool", "", "Submit a background task"},
+		id, {"--no-log", "bool", "", "Do not retain foreground output"}, {"--detach", "bool", "", "Submit a background task"},
 		{"--stream", "bool", "", "Stream raw output while attached"},
 		{"--stdin", "bool", "", "Pass standard input to the command"},
 		{"--stdin-file", "string", "", "Read command input from a file"},
@@ -76,7 +76,7 @@ func help() helpDocument {
 	return helpDocument{
 		Name: "gssh", Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
-			"streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
+			"no_log": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
 			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": false,
@@ -103,6 +103,7 @@ func help() helpDocument {
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
 			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs"},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
+			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},
 			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},
 			{Name: "local", Usage: "gssh local [-n name]", Description: "Create a local session", Flags: []helpFlag{session}},
 			{Name: "use", Usage: "gssh use [flags] name", Description: "Select or reconnect a session", Flags: []helpFlag{identity, password}},

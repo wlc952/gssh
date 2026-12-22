@@ -21,6 +21,8 @@ import (
 )
 
 type Manager struct {
+	limits   *limits
+	stop     chan struct{}
 	mu       sync.Mutex
 	dir      string
 	jobs     map[string]*Job
@@ -30,6 +32,7 @@ type Manager struct {
 }
 
 type Job struct {
+	private   *privateLog
 	mu        sync.Mutex
 	info      protocol.TaskInfo
 	output    outputLog
@@ -48,7 +51,11 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	m := &Manager{dir: dir, jobs: make(map[string]*Job), onFinish: onFinish}
+	limits, err := readLimits()
+	if err != nil {
+		return nil, err
+	}
+	m := &Manager{limits: limits, stop: make(chan struct{}), dir: dir, jobs: make(map[string]*Job), onFinish: onFinish}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -71,6 +78,19 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 			continue
 		}
 		j := &Job{info: info, output: outputLog{dir: root}, done: make(chan struct{})}
+		j.output.limits = limits
+		paths, err := logFiles(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			st, err := os.Stat(path)
+			if err != nil {
+				return nil, err
+			}
+			j.output.size += st.Size()
+		}
+		limits.used.Add(j.output.size)
 		if info.Status == protocol.Running {
 			if err := j.output.recover(&j.info); err != nil {
 				j.info.LogError = err.Error()
@@ -81,13 +101,20 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 		}
 		m.jobs[info.TaskID] = j
 	}
+	m.prune(time.Now())
+	m.wg.Add(1)
+	go m.maintain()
 	return m, nil
 }
 
 // save replaces metadata atomically. Persist a reservation before dispatch,
 // and persist a final outcome before waking waiters.
 func (j *Job) save() error {
-	b, err := json.Marshal(j.info)
+	snapshot := j.info
+	if snapshot.NoLog {
+		snapshot.FirstOffset = snapshot.TotalBytes
+	}
+	b, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
@@ -111,7 +138,7 @@ func (j *Job) save() error {
 
 func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, error) {
 	if !protocol.ValidID(p.TaskID) || p.Command == "" || p.Timeout < 0 || p.Timeout > protocol.MaxSeconds ||
-		p.Detach && p.Stream || (target == nil) != p.Local || p.Offset != nil {
+		(p.NoLog && (p.Stream || p.Detach)) || p.Detach && p.Stream || (target == nil) != p.Local || p.Offset != nil {
 		return nil, protocol.Errorf(protocol.InvalidParams, "invalid task, command, execution mode or timeout")
 	}
 	if err := p.OutputOptions.Validate(); err != nil {
@@ -129,6 +156,20 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	if _, exists := m.jobs[p.TaskID]; exists {
 		return nil, protocol.Errorf(protocol.DuplicateTask, "task %q already exists, inspect it before submitting again", p.TaskID)
 	}
+	active := 0
+	for _, job := range m.jobs {
+		select {
+		case <-job.done:
+		default:
+			active++
+		}
+	}
+	if active >= m.limits.running {
+		return nil, protocol.Errorf(protocol.TaskBusy, "concurrent task limit reached (%d)", m.limits.running)
+	}
+	if m.limits.used.Load() > m.limits.budget*3/4 {
+		m.prune(time.Now())
+	}
 	dir := jobPath(m.dir, p.TaskID)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		if os.IsExist(err) {
@@ -137,8 +178,15 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 		return nil, err
 	}
 	j := &Job{
-		info:   protocol.TaskInfo{TaskID: p.TaskID, Session: name, Kind: kind, Status: protocol.Running, CreatedAt: time.Now().UTC()},
-		output: outputLog{dir: dir}, done: make(chan struct{}), changed: make(chan struct{}),
+		info:   protocol.TaskInfo{NoLog: p.NoLog, TaskID: p.TaskID, Session: name, Kind: kind, Status: protocol.Running, CreatedAt: time.Now().UTC()},
+		output: outputLog{dir: dir, limits: m.limits}, done: make(chan struct{}), changed: make(chan struct{}),
+	}
+	if p.NoLog {
+		n := p.MaxOutput
+		if n == 0 {
+			n = protocol.DefaultOutput
+		}
+		j.private = &privateLog{data: make([]byte, n), stderr: make([]bool, n)}
 	}
 	if err := j.save(); err != nil {
 		_ = os.Remove(dir)
@@ -201,6 +249,7 @@ func (m *Manager) Forget(id string) error {
 	if err := os.RemoveAll(j.output.dir); err != nil {
 		return err
 	}
+	j.output.release(j.output.size)
 	j.forgotten = true
 	delete(m.jobs, id)
 	return nil
@@ -208,6 +257,9 @@ func (m *Manager) Forget(id string) error {
 
 func (m *Manager) Close() {
 	m.mu.Lock()
+	if !m.closed {
+		close(m.stop)
+	}
 	m.closed = true
 	for _, j := range m.jobs {
 		j.Cancel()
@@ -242,6 +294,9 @@ func (j *Job) Page(opts protocol.OutputOptions) (protocol.Page, <-chan struct{},
 	if j.forgotten {
 		return protocol.Page{}, nil, protocol.Errorf(protocol.TaskNotFound, "task was forgotten")
 	}
+	if j.info.NoLog {
+		return protocol.Page{}, nil, protocol.Errorf(protocol.LogExpired, "output was not retained (--no-log)")
+	}
 	p, err := j.output.page(j.info, opts)
 	return p, j.changed, err
 }
@@ -267,6 +322,7 @@ func (j *Job) finish(r exec.Outcome) {
 	}
 	now := time.Now().UTC()
 	j.info.FinishedAt = &now
+	j.info.DurationMS = max(0, now.Sub(j.info.CreatedAt).Milliseconds())
 	j.info.ExitCode = r.ExitCode
 	if r.NotStarted {
 		no := false
@@ -315,7 +371,11 @@ func (j *Job) writer(stderr bool) io.Writer {
 		// Drain both pipes even if disk I/O fails. Never infer command failure
 		// from a full log volume or let SSH block waiting on a closed reader.
 		if j.info.Status == protocol.Running && j.info.LogError == "" && len(p) > 0 {
-			if err := j.output.append(&j.info, stderr, p); err != nil {
+			if j.info.NoLog {
+				if j.private != nil {
+					j.private.append(&j.info, stderr, p)
+				}
+			} else if err := j.output.append(&j.info, stderr, p); err != nil {
 				j.info.LogError = err.Error()
 			}
 			close(j.changed)

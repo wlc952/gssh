@@ -168,7 +168,7 @@ func sendRequest(method uint16, params interface{}) ([]byte, error) {
 }
 
 func sendRequestWithTimeout(method uint16, params interface{}, deadline time.Duration) ([]byte, error) {
-	conn, err := dialDaemon()
+	conn, err := checkedDial(method)
 	if err != nil {
 		return nil, err
 	}
@@ -228,4 +228,29 @@ func exchange(conn net.Conn, method uint16, params any, deadline time.Duration, 
 		}
 		return resp.Payload, nil
 	}
+}
+
+// Send no command payload until the daemon confirms the RPC revision on
+// this connection. Stop stays available for replacing an older daemon.
+func checkedDial(method uint16) (net.Conn, error) {
+	conn, err := dialDaemon()
+	if err != nil || method == protocol.MsgStop {
+		return conn, err
+	}
+	if err = negotiate(conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func negotiate(conn net.Conn) error {
+	b, err := sendRequestOnConn(conn, protocol.MsgHello, nil, rpcTimeout)
+	var hello struct {
+		Revision int `json:"revision"`
+	}
+	if err != nil || json.Unmarshal(b, &hello) != nil || hello.Revision != protocol.Revision {
+		return &RPCError{Payload: protocol.ErrorPayload{Code: protocol.Incompatible, Message: "incompatible daemon, finish active work then run gssh stop and retry"}}
+	}
+	return conn.SetDeadline(time.Time{})
 }

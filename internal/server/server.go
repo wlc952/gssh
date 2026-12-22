@@ -258,6 +258,16 @@ func (s *Server) handleConn(conn net.Conn) {
 	if err != nil {
 		return
 	}
+	if msg.Type == protocol.MsgHello {
+		hello, _ := result(map[string]int{"revision": protocol.Revision})
+		if err := imsg.WriteMessage(conn, hello); err != nil {
+			return
+		}
+		msg, err = imsg.ReadMessage(conn)
+		if err != nil {
+			return
+		}
+	}
 	sessionName, taskID := requestContext(msg.Payload)
 	var response *imsg.Imsg
 	switch msg.Type {

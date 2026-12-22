@@ -22,8 +22,10 @@ const (
 )
 
 type outputLog struct {
-	dir  string
-	file *os.File
+	limits *limits
+	size   int64
+	dir    string
+	file   *os.File
 }
 
 func (l *outputLog) path(index int64) string {
@@ -48,7 +50,7 @@ func (l *outputLog) append(info *protocol.TaskInfo, stderr bool, p []byte) error
 			}
 			index := info.TotalBytes / segmentBytes
 			if index >= maxSegments {
-				if err := os.Remove(l.path(index - maxSegments)); err != nil {
+				if err := l.remove(l.path(index - maxSegments)); err != nil {
 					return err
 				}
 				info.FirstOffset += segmentBytes
@@ -67,7 +69,13 @@ func (l *outputLog) append(info *protocol.TaskInfo, stderr bool, p []byte) error
 		data := make([]byte, 4+n)
 		binary.BigEndian.PutUint32(data, header)
 		copy(data[4:], p[:n])
-		if _, err := l.file.Write(data); err != nil {
+		if !l.limits.reserve(int64(len(data))) {
+			return fmt.Errorf("log quota exhausted")
+		}
+		l.size += int64(len(data))
+		written, err := l.file.Write(data)
+		if err != nil {
+			l.release(int64(len(data) - written))
 			return err
 		}
 		info.TotalBytes += int64(n)

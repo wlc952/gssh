@@ -15,7 +15,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v0.4.0"
+	version    = "v0.5.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -100,6 +100,8 @@ func runCLI(args []string) error {
 		err = handleStart()
 	case "server":
 		err = runDaemon(subArgs)
+	case "doctor":
+		err = handleDoctor(subArgs)
 	case "connect":
 		err = handleExecution("connect", "", subArgs)
 	case "local":
@@ -158,6 +160,7 @@ func printUsage() {
 	fmt.Printf(`gssh %s | Remote tasks for agents
 
   gssh user@host [flags] [command]       Connect or execute over SSH
+  gssh doctor destination                 Test a fresh SSH connection
   gssh alias [flags] [command]           Use a configured HostName alias
   gssh connect [-p port] [-i key] [-n name] [--password-stdin] user@host
   gssh exec [-n session] [flags] command
@@ -180,6 +183,7 @@ func printUsage() {
   gssh -S socket ...                     Default %s
 
 Execution flags
+  --no-log                 Return a bounded foreground result without saving output
   --detach                 Submit and return a task ID immediately
   --task-id ID             Reserve a unique ID until explicitly forgotten
   --stream                 Follow raw output, cancel on disconnect

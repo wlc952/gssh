@@ -247,3 +247,37 @@ func TestBoundedLargeResult(t *testing.T) {
 		t.Fatalf("large output: %s %v", b, err)
 	}
 }
+
+func TestResourceLimits(t *testing.T) {
+	t.Setenv("GSSH_MAX_TASKS", "1")
+	t.Setenv("GSSH_LOG_MIB", "1")
+	m := openTestManager(t, t.TempDir())
+	p := protocol.ExecParams{TaskID: "first", Local: true, Command: "sleep 30"}
+	j, err := m.Submit(nil, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.TaskID = "second"
+	if _, err = m.Submit(nil, p); err == nil {
+		t.Fatal("concurrency limit ignored")
+	}
+	j.Cancel()
+	waitJob(t, j)
+	p.Command = "head -c 2000000 /dev/zero"
+	j, err = m.Submit(nil, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info := waitJob(t, j); info.LogError == "" || m.limits.used.Load() > 1<<20 {
+		t.Fatal(info)
+	}
+	m.mu.Lock()
+	m.prune(time.Now().Add(8 * 24 * time.Hour))
+	m.mu.Unlock()
+	if m.limits.used.Load() != 0 || j.Info().FirstOffset != j.Info().TotalBytes {
+		t.Fatal(j.Info())
+	}
+	if _, err = m.Submit(nil, p); err == nil {
+		t.Fatal("expired logs released ID")
+	}
+}

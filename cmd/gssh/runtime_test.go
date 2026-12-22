@@ -295,3 +295,36 @@ func serveSSHTest(ln net.Listener, config *ssh.ServerConfig) error {
 	}
 	return nil
 }
+
+func TestNoLogAndProtocol(t *testing.T) {
+	testDaemon(t)
+	out, err := runTestCLI(t, "run", "--task-id", "private", "--no-log", "--max-output", "5", "printf hello-world")
+	if err != nil || !strings.Contains(out, `"stdout":"world"`) {
+		t.Fatal(out, err)
+	}
+	if _, err := runTestCLI(t, "logs", "private"); err == nil || cliError(err).Code != protocol.LogExpired {
+		t.Fatal(err)
+	}
+	filepath.WalkDir(filepath.Join(os.Getenv("HOME"), ".gssh"), func(path string, e os.DirEntry, err error) error {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Type().IsRegular() {
+			b, _ := os.ReadFile(path)
+			if bytes.Contains(b, []byte("world")) {
+				t.Fatal("private output on disk")
+			}
+		}
+		return nil
+	})
+	c, s := net.Pipe()
+	defer c.Close()
+	go func() {
+		defer s.Close()
+		imsg.ReadMessage(s)
+		imsg.WriteMessage(s, imsg.NewImsg(protocol.MsgResult, []byte(`{"revision":0}`)))
+	}()
+	if err := negotiate(c); err == nil || cliError(err).Code != protocol.Incompatible {
+		t.Fatal(err)
+	}
+}

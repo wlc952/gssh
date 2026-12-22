@@ -105,6 +105,7 @@ func (s *Server) command(conn net.Conn, msg *imsg.Imsg) (*imsg.Imsg, error) {
 	var q protocol.TaskQuery
 	var j *task.Job
 	var err error
+	private := false
 	wait := msg.Type == protocol.MsgWait
 	if msg.Type == protocol.MsgSubmit {
 		var p protocol.ExecParams
@@ -119,6 +120,10 @@ func (s *Server) command(conn net.Conn, msg *imsg.Imsg) (*imsg.Imsg, error) {
 			return result(j.Info())
 		}
 		defer j.Cancel()
+		if p.NoLog {
+			private = true
+			defer j.DropPrivate()
+		}
 		q.OutputOptions = p.OutputOptions
 		q.Follow = p.Stream
 		if p.Stream {
@@ -158,6 +163,9 @@ func (s *Server) command(conn net.Conn, msg *imsg.Imsg) (*imsg.Imsg, error) {
 		case <-gone:
 			return nil, net.ErrClosed
 		}
+	}
+	if private {
+		return result(j.TakePrivate(q.OutputOptions))
 	}
 	for {
 		page, changed, err := j.Page(q.OutputOptions)

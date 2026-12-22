@@ -199,7 +199,20 @@ func connectWithTimeout(user, host string, port int, auth AuthConfig, timeout ti
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	var goClient *ssh.Client
 	if jump == nil {
-		goClient, err = ssh.Dial("tcp", addr, config)
+		// ClientConfig.Timeout only bounds the TCP dial in ssh.Dial.
+		conn, dialErr := net.DialTimeout("tcp", addr, timeout)
+		if dialErr != nil {
+			return nil, fmt.Errorf("failed to connect to %s: %w", addr, dialErr)
+		}
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+		cc, chans, reqs, handshakeErr := ssh.NewClientConn(conn, addr, config)
+		if handshakeErr != nil {
+			_ = conn.Close()
+			err = handshakeErr
+		} else {
+			_ = conn.SetDeadline(time.Time{})
+			goClient = ssh.NewClient(cc, chans, reqs)
+		}
 	} else {
 		dialCh := make(chan struct {
 			conn    net.Conn
