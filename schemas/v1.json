@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wlc952/gssh/raw/v1.0.0/schemas/v1.json",
+  "title": "gssh v1 machine-readable responses",
+  "anyOf": [
+    {"$ref": "#/$defs/Result"},
+    {"$ref": "#/$defs/CompactResult"},
+    {"$ref": "#/$defs/Task"},
+    {"$ref": "#/$defs/History"},
+    {"$ref": "#/$defs/Error"},
+    {"$ref": "#/$defs/BatchItem"},
+    {"$ref": "#/$defs/Action"},
+    {"$ref": "#/$defs/Session"},
+    {"$ref": "#/$defs/Sessions"},
+    {"$ref": "#/$defs/Help"},
+    {"$ref": "#/$defs/Doctor"},
+    {"$ref": "#/$defs/Forwards"},
+    {"$ref": "#/$defs/WorkspaceAction"},
+    {"$ref": "#/$defs/Workspaces"},
+    {"$ref": "#/$defs/SkillInstall"}
+  ],
+  "$defs": {
+    "Count": {"type": "integer", "minimum": 0},
+    "Error": {
+      "type": "object",
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {"type": "integer"},
+        "message": {"type": "string"},
+        "retryable": {"type": "boolean"},
+        "task_id": {"type": "string"},
+        "session": {"type": "string"}
+      }
+    },
+    "Outcome": {
+      "type": "object",
+      "required": ["task_id", "status", "exit_code", "duration_ms"],
+      "properties": {
+        "task_id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["running", "succeeded", "failed", "cancelled", "timed_out", "unknown"]},
+        "exit_code": {"type": ["integer", "null"]},
+        "duration_ms": {"$ref": "#/$defs/Count"},
+        "error": {"$ref": "#/$defs/Error"},
+        "log_error": {"type": "string"},
+        "sync_pending": {"type": "boolean"},
+        "safe_to_retry": {"type": "boolean"},
+        "execution_started": {"type": ["boolean", "null"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "succeeded"}}},
+          "then": {"properties": {"exit_code": {"const": 0}}}
+        },
+        {
+          "if": {"properties": {"status": {"enum": ["running", "unknown"]}}},
+          "then": {"properties": {"exit_code": {"type": "null"}, "safe_to_retry": {"const": false}}}
+        }
+      ]
+    },
+    "Task": {
+      "allOf": [{"$ref": "#/$defs/Outcome"}],
+      "type": "object",
+      "required": ["kind", "created_at", "execution_started", "safe_to_retry", "total_bytes", "first_offset"],
+      "properties": {
+        "kind": {"enum": ["local", "ssh", "transfer"]},
+        "session": {"type": "string"},
+        "created_at": {"type": "string", "format": "date-time"},
+        "finished_at": {"type": "string", "format": "date-time"},
+        "total_bytes": {"$ref": "#/$defs/Count"},
+        "first_offset": {"$ref": "#/$defs/Count"},
+        "persist": {"type": "boolean"},
+        "no_log": {"type": "boolean"}
+      }
+    },
+    "History": {"type": "array", "items": {"$ref": "#/$defs/Task"}},
+    "Output": {
+      "type": "object",
+      "properties": {
+        "stdout": {"type": "string"},
+        "stderr": {"type": "string"},
+        "offset": {"$ref": "#/$defs/Count"},
+        "next_offset": {"$ref": "#/$defs/Count"},
+        "output_truncated": {"type": "boolean"}
+      }
+    },
+    "Result": {
+      "allOf": [{"$ref": "#/$defs/Task"}, {"$ref": "#/$defs/Output"}],
+      "required": ["stdout", "stderr", "offset", "next_offset", "output_truncated"]
+    },
+    "CompactResult": {
+      "allOf": [{"$ref": "#/$defs/Outcome"}, {"$ref": "#/$defs/Output"}]
+    },
+    "Action": {
+      "type": "object",
+      "required": ["task_id", "status"],
+      "properties": {
+        "task_id": {"type": "string"},
+        "status": {"enum": ["cancelling", "forgotten"]}
+      }
+    },
+    "BatchItem": {
+      "type": "object",
+      "required": ["host"],
+      "oneOf": [{"required": ["result"]}, {"required": ["error"]}],
+      "properties": {
+        "host": {"type": "string"},
+        "session": {"type": "string"},
+        "result": {"$ref": "#/$defs/Result"},
+        "error": {"$ref": "#/$defs/Error"}
+      }
+    },
+    "Session": {
+      "type": "object",
+      "required": ["name", "type", "host", "user", "status", "created_at"],
+      "properties": {
+        "name": {"type": "string"},
+        "type": {"enum": ["local", "ssh"]},
+        "host": {"type": "string"},
+        "user": {"type": "string"},
+        "status": {"type": "string"},
+        "port": {"type": "integer"},
+        "created_at": {"type": "integer"}
+      }
+    },
+    "Sessions": {"type": "array", "items": {"$ref": "#/$defs/Session"}},
+    "Forwards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "session", "type", "local_port", "remote_port"],
+        "properties": {
+          "id": {"type": "string"},
+          "session": {"type": "string"},
+          "type": {"enum": ["local", "remote"]},
+          "local_port": {"type": "integer"},
+          "remote_port": {"type": "integer"},
+          "bind_addr": {"type": "string"}
+        }
+      }
+    },
+    "Workspaces": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["host", "cwd", "env_keys"],
+        "properties": {
+          "host": {"type": "string"},
+          "cwd": {"type": "string"},
+          "env_keys": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "WorkspaceAction": {
+      "type": "object",
+      "required": ["workspace", "operation"],
+      "properties": {
+        "workspace": {"type": "string"},
+        "operation": {"enum": ["create", "remove"]}
+      }
+    },
+    "SkillInstall": {
+      "type": "object",
+      "required": ["agent", "path"],
+      "properties": {
+        "agent": {"type": "string"},
+        "path": {"type": "string"}
+      }
+    },
+    "Doctor": {
+      "type": "object",
+      "required": ["connected", "auth_config", "connect_ms", "alias", "proxy_jump", "port", "protocol"],
+      "properties": {
+        "connected": {"type": "boolean"},
+        "healthy": {"type": "boolean"},
+        "auth_config": {"type": "string"},
+        "connect_ms": {"$ref": "#/$defs/Count"},
+        "alias": {"type": "boolean"},
+        "proxy_jump": {"type": "boolean"},
+        "port": {"type": "integer"},
+        "protocol": {"type": "integer"},
+        "failure": {"type": "string"}
+      }
+    },
+    "Help": {
+      "type": "object",
+      "required": ["name", "api_version", "version", "commands", "capabilities"],
+      "properties": {
+        "name": {"const": "gssh"},
+        "api_version": {"const": 1},
+        "version": {"type": "string"},
+        "capabilities": {"type": "object", "additionalProperties": {"type": "boolean"}},
+        "commands": {
+          "type": "array",
+          "items": {"type": "object", "required": ["name", "usage", "description"]}
+        }
+      }
+    }
+  }
+}

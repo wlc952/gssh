@@ -31,6 +31,8 @@ def check(host):
     assert result["exit_code"] == 7 and result["stderr"] == "warning\n"
     assert result["stdout"].endswith("done\n") and result["execution_started"]
     assert json.loads(cli("logs", tid, "--offset", "0", "--max-output", "3"))["next_offset"] == 3
+    match = json.loads(cli("logs", tid, "--stderr", "--grep", "warn", "--since", "5m", "--compact"))
+    assert match["stderr"] == "warning\n" and "stdout" not in match
     assert cli(host, "--raw", "--stdin", "cat", stdin="roundtrip\n") == "roundtrip\n"
     print(host, result["stdout"].splitlines()[0], "OK", flush=True)
     return tid

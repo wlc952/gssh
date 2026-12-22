@@ -1,5 +1,10 @@
 # 版本记录
 
+## v1.0.0
+
+- 发布 CLI v1 兼容性约定和内嵌 JSON Schema，新增命令输出契约测试。
+- 发布包附带校验和并提供可复现的 SSH 对比基准。
+
 ## v0.8.0
 
 - 随二进制提供可安装的 Codex、Claude Code 和 OpenCode Skill。

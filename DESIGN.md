@@ -1,12 +1,12 @@
 # gssh execution model
 
-The CLI submits a command to a local daemon and reads task state or output. An SSH transport can carry multiple commands, file transfers and forwards. Each command uses a fresh shell and an independent SSH channel or local process group. No remote component needs installation.
+The CLI submits a command to a local daemon and reads task state or output. An SSH transport can carry multiple commands, file transfers and forwards. Each command uses a fresh shell and an independent SSH channel or local process group. No remote component needs installation. The stable external contract is documented in [API.md](API.md).
 
 ## Ownership and protocol
 
 The CLI checks the Unix socket owner, permissions and peer credentials on supported platforms. The daemon acquires an exclusive file lock before replacing a stale socket or recovering task state. Startup and shutdown serialize access to the listener and task manager. A custom socket gets a separate task directory. Session snapshots and audit files still use the user's shared gssh directory.
 
-Each connection carries one request. The imsg header contains a version byte, a two-byte type and a four-byte big-endian length. The JSON payload has a 4 MiB ceiling. Commands use new request numbers so older daemons reject unfamiliar execution modes.
+Each connection carries an optional revision handshake followed by one operation. The imsg header contains a version byte, a two-byte type and a four-byte big-endian length. The JSON payload has a 4 MiB ceiling. Commands use new request numbers so older daemons reject unfamiliar execution modes.
 
 | Request | Reply |
 | --- | --- |
@@ -40,7 +40,7 @@ Local processes run in their own process group on Unix. Cancellation targets tha
 
 When an SSH channel disappears without an exit status, the outcome is unknown. Cancellation requests a signal and channel closure. A successful write of either request cannot prove that a remote process tree has stopped. Reconnection serves future operations and never replays commands. A failed submission RPC preserves the task ID so callers can inspect it.
 
-Metadata snapshots use a temporary file, sync and atomic rename. A daemon restart converts unfinished records to unknown and recovers the last complete log record. Completed jobs are immediately readable. Only the task ID, session, kind, timestamps, status, counters and error details are retained as metadata. Command strings, environment assignments and input payloads are omitted. Command audit entries carry task ID, session and outcome. Output may contain sensitive data.
+Metadata snapshots use a temporary file, sync and atomic rename. A daemon restart converts unfinished ordinary records to unknown and recovers the last complete log record. Completed jobs are immediately readable. Only the task ID, session, kind, timestamps, status, counters and error details are retained as metadata. Command strings, environment assignments and input payloads are omitted. Command audit entries carry task ID, session and outcome. Output may contain sensitive data.
 
 Normal shutdown closes the listener, saves session descriptions, cancels workers, closes transports, drains connections and releases the task-store lock before acknowledging stop. The daemon process waits for shutdown completion. Restored password-only sessions need fresh authentication. Keys and SSH agent identities can support automatic reconnect.
 

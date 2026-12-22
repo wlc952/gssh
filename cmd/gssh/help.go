@@ -11,11 +11,12 @@ import (
 // stable makes `gssh help --json` useful to shell scripts and AI agents while
 // allowing the human help text to evolve independently.
 type helpDocument struct {
-	Name     string        `json:"name"`
-	Version  string        `json:"version"`
-	Synopsis string        `json:"synopsis"`
-	Globals  []helpFlag    `json:"global_flags"`
-	Commands []helpCommand `json:"commands"`
+	APIVersion int           `json:"api_version"`
+	Name       string        `json:"name"`
+	Version    string        `json:"version"`
+	Synopsis   string        `json:"synopsis"`
+	Globals    []helpFlag    `json:"global_flags"`
+	Commands   []helpCommand `json:"commands"`
 	// Capabilities lets integrations discover intentional protocol boundaries.
 	// In particular, interactive TTY is false because gssh commands are
 	// structured/non-interactive; callers should use OpenSSH/tmux for a human
@@ -75,7 +76,7 @@ func help() helpDocument {
 		{"-f", "string", "", "Host inventory file"}, {"--parallel", "int", "4", "Maximum concurrent hosts"},
 	}, ssh...)
 	return helpDocument{
-		Name: "gssh", Version: version, Synopsis: "Remote task execution for agents",
+		Name: "gssh", APIVersion: 1, Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
 			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
@@ -106,6 +107,7 @@ func help() helpDocument {
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
 			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs", Flags: []helpFlag{{"--local-only", "bool", "", "Keep remote files"}}},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
+			{Name: "schema", Usage: "gssh schema", Description: "Print JSON Schema for API v1"},
 			{Name: "skill", Usage: "gssh skill show | install codex|claude|opencode", Description: "Inspect or install the bundled Agent Skill"},
 			{Name: "workspace", Usage: "gssh workspace create NAME --host HOST --cwd DIR | list | remove NAME | exec NAME [flags] command", Description: "Define remote project contexts"},
 			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},

@@ -11,11 +11,12 @@ import (
 	"gssh/internal/protocol"
 	"gssh/internal/socketpath"
 	sshconfig "gssh/internal/ssh"
+	"gssh/schemas"
 )
 
 var (
 	socketPath string
-	version    = "v0.8.0"
+	version    = "v1.0.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -100,6 +101,11 @@ func runCLI(args []string) error {
 		err = handleStart()
 	case "server":
 		err = runDaemon(subArgs)
+	case "schema":
+		if len(subArgs) > 0 {
+			return fmt.Errorf("usage: gssh schema")
+		}
+		_, err = os.Stdout.Write(schemas.V1)
 	case "skill":
 		err = handleSkill(subArgs)
 	case "workspace":
@@ -193,6 +199,7 @@ func printUsage() {
   gssh forward [-n name] -L local:remote | -R remote:local [--bind addr|--public]
   gssh forwards [--json] | forward-close ID
   gssh start | stop | ping | server
+  gssh schema                            Print the v1 response schema
   gssh skill show | install codex|claude|opencode
   gssh completion bash|zsh|fish | help --json | --version
   gssh -S socket ...                     Default %s
