@@ -63,7 +63,8 @@ func help() helpDocument {
 		deadline, {"-e, --env", "KEY=VALUE", "", "Environment setting, repeatable"},
 		{"--cwd", "string", "", "Working directory"},
 	}, results...)
-	command := append([]helpFlag{
+	compact := helpFlag{"--compact", "bool", "", "Small JSON result"}
+	command := append([]helpFlag{compact,
 		id, {"--no-log", "bool", "", "Do not retain foreground output"}, {"--detach", "bool", "", "Submit a background task"},
 		{"--stream", "bool", "", "Stream raw output while attached"},
 		{"--stdin", "bool", "", "Pass standard input to the command"},
@@ -76,7 +77,7 @@ func help() helpDocument {
 	return helpDocument{
 		Name: "gssh", Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
-			"no_log": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
+			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
 			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": true,
@@ -95,14 +96,17 @@ func help() helpDocument {
 			}},
 			{Name: "task", Usage: "gssh task ID", Description: "Inspect task status", Flags: []helpFlag{jsonOut}},
 			{Name: "logs", Usage: "gssh logs ID [flags]", Description: "Read task output", Flags: append([]helpFlag{
+				compact, {"--grep", "string", "", "Go regular expression"}, {"-C", "int", "", "Context lines"}, {"--since", "duration", "", "Recent output, e.g. 5m"},
+				{"--stdout", "bool", "", "Only stdout"}, {"--stderr", "bool", "", "Only stderr"}, {"--after", "int", "", "Resume from next_offset"},
 				{"--offset", "int", "", "Start at this absolute byte offset"}, {"--follow", "bool", "", "Follow raw logs to completion"},
 			}, results...)},
 			{Name: "wait", Usage: "gssh wait ID [flags]", Description: "Wait for the exit status", Flags: append([]helpFlag{
-				{"-t, --timeout", "int", "0", "Wait deadline in seconds, leaves task running"},
+				compact, {"-t, --timeout", "int", "0", "Wait deadline in seconds, leaves task running"},
 			}, results...)},
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
 			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs", Flags: []helpFlag{{"--local-only", "bool", "", "Keep remote files"}}},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
+			{Name: "skill", Usage: "gssh skill show | install codex|claude|opencode", Description: "Inspect or install the bundled Agent Skill"},
 			{Name: "workspace", Usage: "gssh workspace create NAME --host HOST --cwd DIR | list | remove NAME | exec NAME [flags] command", Description: "Define remote project contexts"},
 			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},
 			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},

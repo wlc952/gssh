@@ -193,3 +193,25 @@ workspaces:
 个人配置优先于项目配置。内置子命令及已有 HostName 别名优先于工作空间简写，重名时使用 `gssh workspace exec backend 'pwd'`。命令行 `--cwd`、`-e` 覆盖工作空间默认值。`sync` 自动建立工作空间连接，远端路径相对其 cwd 解析，拒绝绝对路径和越出目录的相对路径。普通 `scp` 继续只使用已有会话。配置不提供远端文件系统隔离。
 
 可用 `python3 scripts/workspace_test.py host-a host-b` 在远端临时目录测试环境覆盖和 SFTP 上传下载。
+
+## Agent 集成与日志搜索
+
+```sh
+gssh skill show
+gssh skill install codex
+gssh skill install claude
+gssh skill install opencode
+```
+
+根据使用的客户端选择一个安装命令。Skill 随二进制分发，安装时无需联网。默认写入 `~/.codex/skills/gssh`、`~/.claude/skills/gssh` 或 `~/.config/opencode/skills/gssh`。支持 CODEX_HOME 和 XDG_CONFIG_HOME。遇到不同内容的已有文件会停止，不会直接覆盖。
+
+```sh
+gssh dev --compact 'uname -m'
+gssh logs build-42 --stderr --grep '(?i)error|failed' -C 2 --compact
+gssh logs build-42 --since 5m --stdout --max-output 8K
+gssh logs build-42 --after 8192
+```
+
+`--compact` 精简前台结果、日志快照和等待结果，保留退出码、状态、耗时和必要的错误信息。日志游标 `--after` 与 `--offset` 等价，使用前一次返回的 `next_offset`。
+
+默认搜索所有保留的日志，再裁剪到输出预算。指定游标后只搜索该页的原始字节范围，跨页的行可能被切断。正则表达式采用 Go 语法，按每个流独立匹配，`-C` 保留匹配行附近的上下文。正则检索只支持快照。`--since` 按 daemon 接收日志的时间过滤，远端持久任务离线期间的输出按同步时间计算。旧版无时间戳的记录使用任务创建时间。

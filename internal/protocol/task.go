@@ -48,12 +48,19 @@ var taskIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$`)
 func ValidID(id string) bool { return taskIDPattern.MatchString(id) }
 
 type OutputOptions struct {
-	MaxOutput int    `json:"max_output,omitempty"`
-	Tail      int    `json:"tail,omitempty"`
-	Offset    *int64 `json:"offset,omitempty"`
+	Grep       string `json:"grep,omitempty"`
+	Context    int    `json:"context,omitempty"`
+	Since      int64  `json:"since_unix_ms,omitempty"`
+	StreamName string `json:"stream_name,omitempty"`
+	MaxOutput  int    `json:"max_output,omitempty"`
+	Tail       int    `json:"tail,omitempty"`
+	Offset     *int64 `json:"offset,omitempty"`
 }
 
 func (o OutputOptions) Validate() error {
+	if o.Context < 0 || o.Context > 1000 || o.Context > 0 && o.Grep == "" || len(o.Grep) > 4096 || o.StreamName != "" && o.StreamName != "stdout" && o.StreamName != "stderr" {
+		return Errorf(InvalidParams, "invalid log filters (use -C 0..1000 with --grep)")
+	}
 	if o.MaxOutput < 0 || o.MaxOutput > MaxOutput || o.Tail < 0 || (o.Offset != nil && (*o.Offset < 0 || o.Tail > 0)) {
 		return Errorf(InvalidParams, "invalid output range (max %d bytes, --tail and --offset are exclusive)", MaxOutput)
 	}

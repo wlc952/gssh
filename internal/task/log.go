@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"gssh/internal/protocol"
 )
@@ -16,9 +17,10 @@ import (
 // independent of packet sizes, JSON escaping or the number of stream switches.
 // Each record is a big-endian length (high bit means stderr) followed by data.
 const (
-	segmentBytes = 1 << 20
-	maxSegments  = 32
-	stderrFlag   = 1 << 31
+	segmentBytes  = 1 << 20
+	maxSegments   = 32
+	stderrFlag    = 1 << 31
+	timestampFlag = 1 << 30
 )
 
 type outputLog struct {
@@ -66,9 +68,10 @@ func (l *outputLog) append(info *protocol.TaskInfo, stderr bool, p []byte) error
 		if stderr {
 			header |= stderrFlag
 		}
-		data := make([]byte, 4+n)
-		binary.BigEndian.PutUint32(data, header)
-		copy(data[4:], p[:n])
+		data := make([]byte, 12+n)
+		binary.BigEndian.PutUint32(data, header|timestampFlag)
+		binary.BigEndian.PutUint64(data[4:], uint64(time.Now().UnixMilli()))
+		copy(data[12:], p[:n])
 		if !l.limits.reserve(int64(len(data))) {
 			return fmt.Errorf("log quota exhausted")
 		}
@@ -85,7 +88,7 @@ func (l *outputLog) append(info *protocol.TaskInfo, stderr bool, p []byte) error
 }
 
 // readSegment only exposes complete records, including after a daemon crash.
-func (l *outputLog) readSegment(index, start, end int64, page *protocol.Page) (int64, error) {
+func (l *outputLog) readSegment(index, start, end int64, page *protocol.Page, opts protocol.OutputOptions) (int64, error) {
 	pos := index * segmentBytes
 	data, err := os.ReadFile(l.path(index))
 	if err != nil {
@@ -96,17 +99,31 @@ func (l *outputLog) readSegment(index, start, end int64, page *protocol.Page) (i
 			return pos, io.ErrUnexpectedEOF
 		}
 		header := binary.BigEndian.Uint32(data)
-		n := int64(header &^ stderrFlag)
+		n := int64(header &^ (stderrFlag | timestampFlag))
 		data = data[4:]
+		var stamp int64
+		if header&timestampFlag != 0 {
+			if len(data) < 8 {
+				return pos, io.ErrUnexpectedEOF
+			}
+			stamp = int64(binary.BigEndian.Uint64(data))
+			data = data[8:]
+		} else if page != nil {
+			stamp = page.CreatedAt.UnixMilli()
+		}
 		if n == 0 || n > int64(len(data)) || pos+n > (index+1)*segmentBytes {
 			return pos, io.ErrUnexpectedEOF
 		}
-		if page != nil && pos+n > start {
+		if page != nil && pos+n > start && (opts.Since == 0 || stamp >= opts.Since) {
 			part := data[max(0, start-pos):min(n, end-pos)]
 			if header&stderrFlag != 0 {
-				page.Stderr = append(page.Stderr, part...)
+				if opts.StreamName != "stdout" {
+					page.Stderr = append(page.Stderr, part...)
+				}
 			} else {
-				page.Stdout = append(page.Stdout, part...)
+				if opts.StreamName != "stderr" {
+					page.Stdout = append(page.Stdout, part...)
+				}
 			}
 		}
 		pos += n
@@ -138,7 +155,7 @@ func (l *outputLog) recover(info *protocol.TaskInfo) error {
 		return nil
 	}
 	info.FirstOffset = first * segmentBytes
-	info.TotalBytes, err = l.readSegment(last, 0, (last+1)*segmentBytes, nil)
+	info.TotalBytes, err = l.readSegment(last, 0, (last+1)*segmentBytes, nil, protocol.OutputOptions{})
 	return err
 }
 
@@ -167,6 +184,9 @@ func (l *outputLog) page(info protocol.TaskInfo, opts protocol.OutputOptions) (p
 	}
 	end := info.TotalBytes
 	start := max(info.FirstOffset, end-limit)
+	if opts.Grep != "" || opts.StreamName != "" || opts.Since != 0 {
+		start = info.FirstOffset
+	}
 	if opts.Offset != nil {
 		start = *opts.Offset
 		if start < info.FirstOffset {
@@ -179,7 +199,7 @@ func (l *outputLog) page(info protocol.TaskInfo, opts protocol.OutputOptions) (p
 	}
 	page := protocol.Page{PageInfo: protocol.PageInfo{TaskInfo: info, Offset: start, NextOffset: end}}
 	for i := start / segmentBytes; i*segmentBytes < end && start < end; i++ {
-		pos, err := l.readSegment(i, start, end, &page)
+		pos, err := l.readSegment(i, start, end, &page, opts)
 		if err != nil {
 			return protocol.Page{}, err
 		}
@@ -187,8 +207,8 @@ func (l *outputLog) page(info protocol.TaskInfo, opts protocol.OutputOptions) (p
 			return protocol.Page{}, io.ErrUnexpectedEOF
 		}
 	}
-	page.Stdout = tailLines(page.Stdout, opts.Tail)
-	page.Stderr = tailLines(page.Stderr, opts.Tail)
-	page.OutputTruncated = info.LogError != "" || int64(len(page.Stdout)+len(page.Stderr)) < info.TotalBytes
+	if err := filterPage(&page, opts, int(limit)); err != nil {
+		return protocol.Page{}, err
+	}
 	return page, nil
 }

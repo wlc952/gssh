@@ -104,7 +104,7 @@ func handleExecution(mode, dest string, args []string) error {
 	fs := newFlags(mode)
 	var p protocol.ExecParams
 	var ssh sshFlags
-	var raw, stdin bool
+	var raw, stdin, compact bool
 	var file string
 	var env envFlags
 	p.Local = mode == "run"
@@ -127,6 +127,7 @@ func handleExecution(mode, dest string, args []string) error {
 		fs.BoolVar(&p.Detach, "detach", false, "Submit a background task")
 		fs.BoolVar(&p.Stream, "stream", false, "Stream raw output")
 		fs.BoolVar(&raw, "raw", false, "Raw output")
+		fs.BoolVar(&compact, "compact", false, "Small JSON result")
 		fs.Bool("json", false, "JSON output (default)")
 		fs.BoolVar(&stdin, "stdin", false, "Read command stdin")
 		fs.StringVar(&file, "stdin-file", "", "Read command stdin from file")
@@ -153,6 +154,9 @@ func handleExecution(mode, dest string, args []string) error {
 				return fmt.Errorf("--persist does not accept command stdin")
 			}
 			p.Detach = true
+		}
+		if compact && (p.Detach || p.Stream || raw) {
+			return fmt.Errorf("--compact requires a foreground JSON result")
 		}
 		if p.NoLog && (p.Detach || p.Stream) {
 			return fmt.Errorf("--no-log requires a foreground result")
@@ -233,7 +237,7 @@ func handleExecution(mode, dest string, args []string) error {
 	if err != nil {
 		return submissionError(err, p)
 	}
-	return showPage(page, raw || p.Stream, true)
+	return showPage(page, raw || p.Stream, true, compact)
 }
 
 // When a submission reply is lost the daemon may have started the command.
@@ -272,7 +276,7 @@ func handleTasks(args []string) error {
 func handleTask(mode string, args []string) error {
 	fs := newFlags(mode)
 	var p protocol.TaskQuery
-	var raw bool
+	var raw, compact, stdout, stderr bool
 	fs.Bool("json", false, "JSON output (default)")
 	if mode == "forget" {
 		fs.BoolVar(&p.LocalOnly, "local-only", false, "Keep remote files")
@@ -280,14 +284,32 @@ func handleTask(mode string, args []string) error {
 	if mode == "logs" || mode == "wait" {
 		outputFlags(fs, &p.OutputOptions)
 		fs.BoolVar(&raw, "raw", false, "Raw output")
+		fs.BoolVar(&compact, "compact", false, "Small JSON result")
 	}
 	if mode == "logs" {
 		fs.BoolVar(&p.Follow, "follow", false, "Stream raw output until completion")
-		fs.Func("offset", "Start at this absolute byte offset", func(s string) error {
+		fs.BoolVar(&stdout, "stdout", false, "Only stdout")
+		fs.BoolVar(&stderr, "stderr", false, "Only stderr")
+		fs.StringVar(&p.Grep, "grep", "", "Match lines with a Go regular expression")
+		fs.IntVar(&p.Context, "C", 0, "Context lines per match")
+		fs.Func("since", "Only records received within this duration", func(s string) error {
+			d, err := time.ParseDuration(s)
+			if err != nil || d <= 0 {
+				return fmt.Errorf("expected positive duration, e.g. 5m")
+			}
+			p.Since = time.Now().Add(-d).UnixMilli()
+			return nil
+		})
+		cursor := func(s string) error {
+			if p.Offset != nil {
+				return fmt.Errorf("supply one byte cursor")
+			}
 			n, err := strconv.ParseInt(s, 10, 64)
 			p.Offset = &n
 			return err
-		})
+		}
+		fs.Func("offset", "Start at this absolute byte offset", cursor)
+		fs.Func("after", "Resume from next_offset", cursor)
 	}
 	if mode == "wait" {
 		fs.IntVar(&p.Timeout, "timeout", 0, "Wait deadline in seconds, leaves task running")
@@ -298,6 +320,21 @@ func handleTask(mode string, args []string) error {
 	}
 	if fs.NArg() != 1 || fs.Arg(0) == "" {
 		return fmt.Errorf("expected one task ID")
+	}
+	if stdout && stderr {
+		return fmt.Errorf("choose one output stream")
+	}
+	if stdout {
+		p.StreamName = "stdout"
+	}
+	if stderr {
+		p.StreamName = "stderr"
+	}
+	if p.Follow && p.Grep != "" {
+		return fmt.Errorf("--grep requires a snapshot")
+	}
+	if compact && (p.Follow || raw) {
+		return fmt.Errorf("--compact requires JSON output")
 	}
 	p.TaskID = fs.Arg(0)
 	if err := p.OutputOptions.Validate(); err != nil {
@@ -316,7 +353,7 @@ func handleTask(mode string, args []string) error {
 		if err != nil {
 			return err
 		}
-		return showPage(page, raw || p.Follow, mode == "wait")
+		return showPage(page, raw || p.Follow, mode == "wait", compact)
 	}
 	data, err := sendRequestWithTimeout(method, p, connectRPCTimeout)
 	if err != nil {
@@ -358,10 +395,38 @@ func writePage(p protocol.Page) error {
 	return err
 }
 
-func showPage(p protocol.Page, raw, propagate bool) error {
+func showPage(p protocol.Page, raw, propagate, compact bool) error {
 	var err error
 	if raw {
 		err = writePage(p)
+	} else if compact {
+		fields := map[string]any{"task_id": p.TaskID, "status": p.Status, "exit_code": p.ExitCode, "duration_ms": p.DurationMS}
+		if len(p.Stdout) > 0 {
+			fields["stdout"] = string(p.Stdout)
+		}
+		if len(p.Stderr) > 0 {
+			fields["stderr"] = string(p.Stderr)
+		}
+		if p.OutputTruncated {
+			fields["output_truncated"] = true
+		}
+		if !propagate || p.OutputTruncated {
+			fields["next_offset"] = p.NextOffset
+		}
+		if p.Error != nil {
+			fields["error"] = p.Error
+		}
+		if p.LogError != "" {
+			fields["log_error"] = p.LogError
+		}
+		if p.SyncPending {
+			fields["sync_pending"] = true
+		}
+		if p.ExitCode == nil {
+			fields["safe_to_retry"] = p.SafeToRetry
+			fields["execution_started"] = p.ExecutionStarted
+		}
+		err = printJSON(fields)
 	} else {
 		err = printJSON(p.Text())
 	}

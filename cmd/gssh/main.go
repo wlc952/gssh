@@ -15,7 +15,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v0.7.0"
+	version    = "v0.8.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -100,6 +100,8 @@ func runCLI(args []string) error {
 		err = handleStart()
 	case "server":
 		err = runDaemon(subArgs)
+	case "skill":
+		err = handleSkill(subArgs)
 	case "workspace":
 		err = handleWorkspace(subArgs)
 	case "doctor":
@@ -181,6 +183,7 @@ func printUsage() {
   gssh tasks [--all] [--limit N]         Active tasks or recent history
   gssh task ID                           Status and exit code
   gssh logs ID [--tail N | --offset N] [--max-output 64K] [--raw | --follow]
+  gssh logs ID [--grep REGEX -C N] [--since 5m] [--stderr|--stdout] [--after N]
   gssh wait ID [-t seconds] [--tail N] [--max-output 64K] [--raw]
   gssh cancel ID                         Request cancellation
   gssh forget ID [--local-only]          Delete finished task and logs
@@ -190,6 +193,7 @@ func printUsage() {
   gssh forward [-n name] -L local:remote | -R remote:local [--bind addr|--public]
   gssh forwards [--json] | forward-close ID
   gssh start | stop | ping | server
+  gssh skill show | install codex|claude|opencode
   gssh completion bash|zsh|fish | help --json | --version
   gssh -S socket ...                     Default %s
 
@@ -199,6 +203,7 @@ Execution flags
   --detach                 Submit and return a task ID immediately
   --task-id ID             Reserve a unique ID until explicitly forgotten
   --stream                 Follow raw output, cancel on disconnect
+  --compact                Small JSON result for exec, run, logs or wait
   --raw                    Raw output instead of JSON
   --max-output SIZE        Result byte limit, default 64K and maximum 512K
   --tail N                 Last N lines of each stream within the byte limit

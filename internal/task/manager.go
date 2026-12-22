@@ -346,6 +346,10 @@ func (j *Job) Done() <-chan struct{} { return j.done }
 // Page snapshots the cursor and notification channel under one lock so a
 // follower cannot miss a write between checking the end and going to sleep.
 func (j *Job) Page(opts protocol.OutputOptions) (protocol.Page, <-chan struct{}, error) {
+	if opts.Offset == nil && (opts.Grep != "" || opts.StreamName != "" || opts.Since != 0) {
+		searches <- struct{}{}
+		defer func() { <-searches }()
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.forgotten {

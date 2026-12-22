@@ -1,0 +1,4 @@
+interface:
+  display_name: "gssh"
+  short_description: "Run and resume remote SSH tasks with gssh"
+  default_prompt: "Use $gssh to check the latest remote build status and read its error output."

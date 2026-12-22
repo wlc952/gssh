@@ -328,3 +328,26 @@ func TestNoLogAndProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFilteredLogs(t *testing.T) {
+	testDaemon(t)
+	out, err := runTestCLI(t, "run", "--compact", "--task-id", "filter", "echo hidden; printf 'x\\nbefore\\nfail\\nafter\\ny\\n' >&2")
+	if err != nil || strings.Contains(out, "created_at") || !strings.Contains(out, "duration_ms") {
+		t.Fatal(out, err)
+	}
+	out, err = runTestCLI(t, "logs", "filter", "--stderr", "--since", "5m", "--grep", "fail", "-C", "1", "--compact")
+	if err != nil || !strings.Contains(out, `"stderr":"before\nfail\nafter\n"`) || strings.Contains(out, "hidden") {
+		t.Fatal(out, err)
+	}
+	var page protocol.ExecResult
+	if err = json.Unmarshal([]byte(out), &page); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runTestCLI(t, "logs", "filter", "--after", fmt.Sprint(page.NextOffset))
+	if err != nil || !strings.Contains(out, `"stderr":""`) {
+		t.Fatal(out, err)
+	}
+	if _, err = runTestCLI(t, "logs", "filter", "--grep", "["); err == nil {
+		t.Fatal("invalid regex accepted")
+	}
+}
