@@ -12,6 +12,7 @@ import (
 // Entry represents an audit log entry.
 type Entry struct {
 	Timestamp time.Time `json:"timestamp"`
+	TaskID    string    `json:"task_id,omitempty"`
 	Session   string    `json:"session,omitempty"`
 	Action    string    `json:"action"` // connect, detach, kill, exec, forward, etc.
 	Command   string    `json:"cmd,omitempty"`

@@ -42,7 +42,7 @@ func TestEncodeDecodePayloadRoundTrip(t *testing.T) {
 		Name:    "prod",
 		Command: "printf '%s' hello",
 		Timeout: 15,
-		Sudo:    SudoOptions{Enabled: true, User: "root", Login: true},
+		Detach:  true, OutputOptions: OutputOptions{MaxOutput: 100},
 	}
 	b, err := EncodePayload(in)
 	if err != nil {
@@ -65,16 +65,16 @@ func TestDecodePayloadRejectsMalformedJSON(t *testing.T) {
 }
 
 func TestStreamChunkPreservesBinaryData(t *testing.T) {
-	in := StreamChunk{Stream: "stdout", Data: []byte{0, 1, 2, 0xff}}
+	in := Page{Stdout: []byte{0, 1, 2, 0xff}}
 	b, err := EncodePayload(in)
 	if err != nil {
 		t.Fatalf("EncodePayload: %v", err)
 	}
-	var out StreamChunk
+	var out Page
 	if err := DecodePayload(b, &out); err != nil {
 		t.Fatalf("DecodePayload: %v", err)
 	}
-	if out.Stream != in.Stream || !bytes.Equal(out.Data, in.Data) {
+	if !bytes.Equal(out.Stdout, in.Stdout) {
 		t.Fatalf("binary round trip mismatch: got %#v, want %#v", out, in)
 	}
 }

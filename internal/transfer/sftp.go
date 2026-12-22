@@ -2,17 +2,20 @@ package transfer
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"gssh/internal/protocol"
 	"gssh/internal/session"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
 )
 
 // Service handles file transfer operations via SFTP.
@@ -27,11 +30,17 @@ func NewService(sessions *session.Manager) *Service {
 
 // Upload transfers files from local to remote.
 func (s *Service) Upload(sessionName, localPath, remotePath string) (*protocol.TransferResult, error) {
-	sess, err := s.getSFTPSession(sessionName)
+	return s.UploadCancelable(sessionName, localPath, remotePath, nil)
+}
+
+// UploadCancelable transfers files and closes only its SFTP channel when the
+// caller cancels, preserving the shared SSH session.
+func (s *Service) UploadCancelable(sessionName, localPath, remotePath string, cancel <-chan struct{}) (*protocol.TransferResult, error) {
+	sess, err := s.getSFTPSessionCancelable(sessionName, cancel)
 	if err != nil {
 		return nil, err
 	}
-	defer sess.Close()
+	defer sess.closeOnCancel(cancel)()
 
 	start := time.Now()
 	bytes, err := sess.Upload(localPath, remotePath)
@@ -56,11 +65,17 @@ func (s *Service) Upload(sessionName, localPath, remotePath string) (*protocol.T
 
 // Download transfers files from remote to local.
 func (s *Service) Download(sessionName, remotePath, localPath string) (*protocol.TransferResult, error) {
-	sess, err := s.getSFTPSession(sessionName)
+	return s.DownloadCancelable(sessionName, remotePath, localPath, nil)
+}
+
+// DownloadCancelable transfers files and closes only its SFTP channel when
+// the caller cancels, preserving the shared SSH session.
+func (s *Service) DownloadCancelable(sessionName, remotePath, localPath string, cancel <-chan struct{}) (*protocol.TransferResult, error) {
+	sess, err := s.getSFTPSessionCancelable(sessionName, cancel)
 	if err != nil {
 		return nil, err
 	}
-	defer sess.Close()
+	defer sess.closeOnCancel(cancel)()
 
 	start := time.Now()
 	bytes, err := sess.Download(remotePath, localPath)
@@ -83,39 +98,6 @@ func (s *Service) Download(sessionName, remotePath, localPath string) (*protocol
 	}, nil
 }
 
-// ListDir lists files in a remote directory.
-func (s *Service) ListDir(sessionName, path string) ([]string, error) {
-	sess, err := s.getSFTPSession(sessionName)
-	if err != nil {
-		return nil, err
-	}
-	defer sess.Close()
-
-	return sess.List(path)
-}
-
-// Mkdir creates a remote directory.
-func (s *Service) Mkdir(sessionName, path string) error {
-	sess, err := s.getSFTPSession(sessionName)
-	if err != nil {
-		return err
-	}
-	defer sess.Close()
-
-	return sess.Mkdir(path)
-}
-
-// Remove removes a remote file.
-func (s *Service) Remove(sessionName, path string) error {
-	sess, err := s.getSFTPSession(sessionName)
-	if err != nil {
-		return err
-	}
-	defer sess.Close()
-
-	return sess.Remove(path)
-}
-
 // sessionReadyTimeout bounds how long a transfer waits for an in-flight
 // connect/reconnect dial before giving up.
 const sessionReadyTimeout = 20 * time.Second
@@ -123,10 +105,11 @@ const sessionReadyTimeout = 20 * time.Second
 // --- SFTP Client wrapper ---
 
 type sftpSession struct {
-	client *sftp.Client
+	client     *sftp.Client
+	sshSession *ssh.Session
 }
 
-func (s *Service) getSFTPSession(sessionName string) (*sftpSession, error) {
+func (s *Service) getSFTPSessionCancelable(sessionName string, cancel <-chan struct{}) (*sftpSession, error) {
 	sess, err := s.sessions.Get(sessionName)
 	if err != nil {
 		return nil, err
@@ -137,21 +120,94 @@ func (s *Service) getSFTPSession(sessionName string) (*sftpSession, error) {
 	}
 
 	sshSess := sess.(*session.SSHSession)
-	sshClient, err := sshSess.AwaitClient(sessionReadyTimeout)
+	sshClient, err := sshSess.AwaitClientCancelable(sessionReadyTimeout, cancel)
 	if err != nil {
 		return nil, err
 	}
 
-	sftpClient, err := sftp.NewClient(sshClient)
+	sshChannel, err := sshClient.NewSession()
 	if err != nil {
-		return nil, fmt.Errorf("failed to create SFTP client: %w", err)
+		return nil, fmt.Errorf("failed to create SFTP channel: %w", err)
+	}
+	stdin, err := sshChannel.StdinPipe()
+	if err != nil {
+		sshChannel.Close()
+		return nil, fmt.Errorf("failed to open SFTP channel stdin: %w", err)
+	}
+	stdout, err := sshChannel.StdoutPipe()
+	if err != nil {
+		sshChannel.Close()
+		return nil, fmt.Errorf("failed to open SFTP channel stdout: %w", err)
+	}
+	stderr, err := sshChannel.StderrPipe()
+	if err != nil {
+		sshChannel.Close()
+		return nil, fmt.Errorf("failed to open SFTP channel stderr: %w", err)
+	}
+	go io.Copy(io.Discard, stderr)
+
+	type setupResult struct {
+		client *sftp.Client
+		err    error
+	}
+	setupDone := make(chan setupResult, 1)
+	go func() {
+		if err := sshChannel.RequestSubsystem("sftp"); err != nil {
+			setupDone <- setupResult{err: err}
+			return
+		}
+		client, err := sftp.NewClientPipe(stdout, stdin)
+		setupDone <- setupResult{client: client, err: err}
+	}()
+
+	select {
+	case setup := <-setupDone:
+		if setup.err != nil {
+			sshChannel.Close()
+			return nil, fmt.Errorf("failed to create SFTP client: %w", setup.err)
+		}
+		return &sftpSession{client: setup.client, sshSession: sshChannel}, nil
+	case <-cancel:
+		sshChannel.Close()
+		setup := <-setupDone
+		if setup.client != nil {
+			setup.client.Close()
+		}
+		return nil, fmt.Errorf("SFTP setup for session %q was canceled", sessionName)
 	}
 
-	return &sftpSession{client: sftpClient}, nil
 }
 
 func (s *sftpSession) Close() error {
-	return s.client.Close()
+	var err error
+	if s.sshSession != nil {
+		err = s.sshSession.Close()
+	}
+	if s.client != nil {
+		if closeErr := s.client.Close(); err == nil {
+			err = closeErr
+		}
+	}
+	return err
+}
+
+func (s *sftpSession) closeOnCancel(cancel <-chan struct{}) func() {
+	stop := make(chan struct{})
+	var once sync.Once
+	closeClient := func() { once.Do(func() { _ = s.Close() }) }
+	if cancel != nil {
+		go func() {
+			select {
+			case <-cancel:
+				closeClient()
+			case <-stop:
+			}
+		}()
+	}
+	return func() {
+		close(stop)
+		closeClient()
+	}
 }
 
 func (s *sftpSession) Upload(localPath, remotePath string) (int64, error) {
@@ -188,10 +244,25 @@ func (s *sftpSession) Upload(localPath, remotePath string) (int64, error) {
 			return nil
 		}
 
-		// Skip if same size+mtime
+		// SFTP v3 exposes timestamps at whole-second precision, so confirm
+		// matching metadata candidates by content before skipping them. If the
+		// comparison cannot be completed, continue through the normal transfer.
 		remoteInfo, err := s.client.Stat(targetPath)
 		if err == nil && remoteInfo.Size() == info.Size() && remoteInfo.ModTime().Unix() == info.ModTime().Unix() {
-			return nil
+			localFile, openErr := os.Open(path)
+			equal := false
+			if openErr == nil {
+				remoteFile, remoteOpenErr := s.client.Open(targetPath)
+				if remoteOpenErr == nil {
+					contentsEqual, compareErr := fileContentsEqual(localFile, remoteFile)
+					equal = compareErr == nil && contentsEqual
+					remoteFile.Close()
+				}
+				localFile.Close()
+			}
+			if equal {
+				return nil
+			}
 		}
 
 		written, err := s.uploadFile(path, targetPath)
@@ -351,6 +422,18 @@ func verifyRemotePrefix(local, remote io.ReadSeeker, n int64) (bool, error) {
 	return true, nil
 }
 
+func fileContentsEqual(local, remote io.Reader) (bool, error) {
+	localHash := sha256.New()
+	if _, err := io.Copy(localHash, local); err != nil {
+		return false, err
+	}
+	remoteHash := sha256.New()
+	if _, err := io.Copy(remoteHash, remote); err != nil {
+		return false, err
+	}
+	return bytes.Equal(localHash.Sum(nil), remoteHash.Sum(nil)), nil
+}
+
 func (s *sftpSession) Download(remotePath, localPath string) (int64, error) {
 	remoteInfo, err := s.client.Stat(remotePath)
 	if err != nil {
@@ -424,10 +507,24 @@ func (s *sftpSession) Download(remotePath, localPath string) (int64, error) {
 			continue
 		}
 
-		// Skip if same size+mtime
+		// Confirm matching size and SFTP timestamp candidates by content. If the
+		// comparison cannot be completed, continue through the normal transfer.
 		localFileInfo, err := os.Stat(safeTarget)
 		if err == nil && localFileInfo.Size() == info.Size() && localFileInfo.ModTime().Unix() == info.ModTime().Unix() {
-			continue
+			localFile, openErr := root.openFileRead(relPath)
+			equal := false
+			if openErr == nil {
+				remoteFile, remoteOpenErr := s.client.Open(path)
+				if remoteOpenErr == nil {
+					contentsEqual, compareErr := fileContentsEqual(localFile, remoteFile)
+					equal = compareErr == nil && contentsEqual
+					remoteFile.Close()
+				}
+				localFile.Close()
+			}
+			if equal {
+				continue
+			}
 		}
 
 		written, err := s.downloadFile(path, root, relPath, info.ModTime())
@@ -517,27 +614,6 @@ func (s *sftpSession) downloadFile(remotePath string, root *safeRoot, relPath st
 	}
 
 	return written, nil
-}
-
-func (s *sftpSession) List(path string) ([]string, error) {
-	entries, err := s.client.ReadDir(path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read directory: %w", err)
-	}
-
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	return names, nil
-}
-
-func (s *sftpSession) Mkdir(path string) error {
-	return s.client.Mkdir(path)
-}
-
-func (s *sftpSession) Remove(path string) error {
-	return s.client.Remove(path)
 }
 
 func checkPathTraversal(relPath string) error {

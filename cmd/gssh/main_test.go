@@ -17,6 +17,15 @@ func TestConnectRPCDeadlineHonorsRequestedTimeout(t *testing.T) {
 	}
 }
 
+func TestTransferRPCDeadline(t *testing.T) {
+	if got := transferRPCDeadline(0); got != 0 {
+		t.Fatalf("unlimited transfer deadline = %s, want zero", got)
+	}
+	if got := transferRPCDeadline(60); got < 60*time.Second {
+		t.Fatalf("deadline = %s, want at least 60s", got)
+	}
+}
+
 func TestReadBatchHosts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hosts")
 	if err := os.WriteFile(path, []byte("# inventory\nroot@a\n\n b.example # comment\n"), 0600); err != nil {
@@ -41,15 +50,11 @@ func TestReadBatchHostsEmpty(t *testing.T) {
 	}
 }
 
-func TestPasswordFromFlags(t *testing.T) {
-	got, err := passwordFromFlags("secret", false)
-	if err != nil || got != "secret" {
-		t.Fatalf("explicit password = %q, %v", got, err)
+func TestReadPassword(t *testing.T) {
+	got, err := readPassword(false)
+	if err != nil || got != "" {
+		t.Fatalf("unexpected password: %q %v", got, err)
 	}
-	if _, err := passwordFromFlags("secret", true); err == nil {
-		t.Fatal("expected conflict when both password options are supplied")
-	}
-
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +65,7 @@ func TestPasswordFromFlags(t *testing.T) {
 	w.Close()
 	old := os.Stdin
 	os.Stdin = r
-	got, err = passwordFromFlags("", true)
+	got, err = readPassword(true)
 	os.Stdin = old
 	r.Close()
 	if err != nil || got != "p a s s" {
@@ -117,5 +122,52 @@ func TestUsageJSONSchema(t *testing.T) {
 	}
 	if !seen["exec"] {
 		t.Fatal("exec command missing from JSON help")
+	}
+}
+
+func TestBatchPublishesBeforeSlowHost(t *testing.T) {
+	slow := make(chan struct{})
+	results := batchResults([]string{"slow", "fast"}, 2, func(host string) batchItem {
+		if host == "slow" {
+			<-slow
+		}
+		return batchItem{Host: host}
+	})
+	select {
+	case first := <-results:
+		close(slow)
+		if first.Host != "fast" {
+			t.Fatalf("first result=%s", first.Host)
+		}
+	case <-time.After(time.Second):
+		close(slow)
+		t.Fatal("fast host was blocked by slow host")
+	}
+	if second := <-results; second.Host != "slow" {
+		t.Fatalf("second result=%s", second.Host)
+	}
+	if _, ok := <-results; ok {
+		t.Fatal("extra result")
+	}
+}
+
+func TestCommandValidationBeforeDial(t *testing.T) {
+	for _, args := range [][]string{
+		{"--detach", "--stream", "echo hello"},
+		{"--task-id", "../other", "true"},
+		{"--max-output", "513K", "true"},
+		{"--tail", "-1", "true"},
+		{"--sudo", "true"},
+		{"--stdin", "--stdin-file", "ignored", "cat"},
+	} {
+		if err := handleExecution("run", "", args); err == nil {
+			t.Errorf("accepted %v", args)
+		}
+	}
+	if err := handleExecution("ssh", "fixture@host", []string{"--stdin", "--password-stdin", "true"}); err == nil {
+		t.Fatal("accepted two consumers of stdin")
+	}
+	if err := handleTask("logs", []string{"demo", "--offset", "0", "--tail", "1"}); err == nil {
+		t.Fatal("accepted conflicting log cursors")
 	}
 }

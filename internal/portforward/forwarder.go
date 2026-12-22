@@ -128,11 +128,16 @@ func (f *Forwarder) startLocalForward() {
 				continue
 			}
 
-			f.mu.Lock()
-			f.conns[conn] = true
-			f.mu.Unlock()
+			if !f.trackConn(conn) {
+				conn.Close()
+				return
+			}
 
-			go f.handleLocalConnection(conn)
+			f.wg.Add(1)
+			go func(conn net.Conn) {
+				defer f.wg.Done()
+				f.handleLocalConnection(conn)
+			}(conn)
 		}
 	}()
 }
@@ -140,9 +145,7 @@ func (f *Forwarder) startLocalForward() {
 func (f *Forwarder) handleLocalConnection(localConn net.Conn) {
 	defer func() {
 		localConn.Close()
-		f.mu.Lock()
-		delete(f.conns, localConn)
-		f.mu.Unlock()
+		f.untrackConn(localConn)
 	}()
 
 	remoteAddr := fmt.Sprintf("127.0.0.1:%d", f.RemotePort)
@@ -161,18 +164,14 @@ func (f *Forwarder) handleLocalConnection(localConn net.Conn) {
 		log.Printf("[portforward] Failed to connect to remote %s: %v", remoteAddr, err)
 		return
 	}
-	defer remoteConn.Close()
-
-	done := make(chan struct{})
-	go func() {
-		io.Copy(remoteConn, localConn)
+	if !f.trackConn(remoteConn) {
 		remoteConn.Close()
-		localConn.Close()
-		close(done)
-	}()
+		return
+	}
+	defer remoteConn.Close()
+	defer f.untrackConn(remoteConn)
 
-	io.Copy(localConn, remoteConn)
-	<-done
+	proxyConnections(localConn, remoteConn)
 }
 
 func (f *Forwarder) startRemoteForward(factory remoteListenerFactory) error {
@@ -225,39 +224,71 @@ func (f *Forwarder) startRemoteForward(factory remoteListenerFactory) error {
 				log.Printf("[portforward] Accept error: %v", err)
 				return
 			}
+			if !f.trackConn(remoteConn) {
+				remoteConn.Close()
+				return
+			}
 
 			localAddr := fmt.Sprintf("127.0.0.1:%d", f.LocalPort)
 			localConn, err := net.DialTimeout("tcp", localAddr, 5*time.Second)
 			if err != nil {
 				log.Printf("[portforward] Failed to connect to local %s: %v", localAddr, err)
 				remoteConn.Close()
+				f.untrackConn(remoteConn)
 				continue
 			}
+			if !f.trackConn(localConn) {
+				localConn.Close()
+				remoteConn.Close()
+				f.untrackConn(remoteConn)
+				return
+			}
 
-			f.mu.Lock()
-			f.conns[localConn] = true
-			f.mu.Unlock()
-
-			go func() {
+			f.wg.Add(1)
+			go func(remoteConn, localConn net.Conn) {
+				defer f.wg.Done()
 				defer func() {
 					remoteConn.Close()
 					localConn.Close()
-					f.mu.Lock()
-					delete(f.conns, localConn)
-					f.mu.Unlock()
+					f.untrackConn(remoteConn)
+					f.untrackConn(localConn)
 				}()
-				done := make(chan struct{})
-				go func() {
-					io.Copy(remoteConn, localConn)
-					close(done)
-				}()
-				io.Copy(localConn, remoteConn)
-				<-done
-			}()
+				proxyConnections(localConn, remoteConn)
+			}(remoteConn, localConn)
 		}
 	}()
 
 	return nil
+}
+
+func (f *Forwarder) trackConn(conn net.Conn) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return false
+	}
+	f.conns[conn] = true
+	return true
+}
+
+func (f *Forwarder) untrackConn(conn net.Conn) {
+	f.mu.Lock()
+	delete(f.conns, conn)
+	f.mu.Unlock()
+}
+
+func proxyConnections(localConn, remoteConn net.Conn) {
+	done := make(chan struct{})
+	go func() {
+		io.Copy(localConn, remoteConn)
+		localConn.Close()
+		remoteConn.Close()
+		close(done)
+	}()
+	io.Copy(remoteConn, localConn)
+	localConn.Close()
+	remoteConn.Close()
+	<-done
 }
 
 // Close shuts down the forwarder.

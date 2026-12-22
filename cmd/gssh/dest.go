@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"flag"
 	"fmt"
-	"os"
 	"os/user"
 	"strconv"
 	"strings"
@@ -46,7 +43,7 @@ func validatePort(port int) error {
 // in seconds. Negative values are almost always a typo and must be rejected
 // instead of silently becoming unlimited.
 func validateTimeout(timeout int) error {
-	if timeout < 0 {
+	if timeout < 0 || timeout > protocol.MaxSeconds {
 		return fmt.Errorf("invalid timeout %d: must be zero (unlimited) or positive seconds", timeout)
 	}
 	return nil
@@ -57,125 +54,6 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:8]
-}
-
-// handleDestination implements the ssh-style shorthand:
-//
-//	gssh user@host [flags]                → connect (create/reuse session)
-//	gssh user@host [flags] command...     → connect if needed, then exec
-//
-// Sessions are reused via the server's connect dedup, so repeated one-off
-// execs against the same host share one SSH connection.
-func handleDestination(dest string, args []string) error {
-	fs := flag.NewFlagSet("ssh", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-
-	port := fs.Int("p", 22, "Port")
-	keyPath := fs.String("i", "", "SSH key path")
-	password := fs.String("pswd", "", "Password (SSH auth; also used for sudo when --sudo is set)")
-	passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin (avoids exposing it in process arguments)")
-	name := fs.String("n", "", "Session name")
-	timeout := fs.Int("t", 0, "Timeout in seconds")
-	cwd := fs.String("cwd", "", "Working directory for the command")
-	stdin := fs.Bool("stdin", false, "Pass stdin to command")
-	stdinFile := fs.String("stdin-file", "", "Read command stdin from file")
-	connectTimeout := fs.Int("connect-timeout", 10, "SSH connection/authentication timeout in seconds (0 uses default)")
-	stream := fs.Bool("stream", false, "Stream output in real-time")
-	rawOut := fs.Bool("raw", false, "Print raw stdout/stderr instead of JSON")
-	_ = fs.Bool("json", false, "(deprecated) JSON is the default; kept for compatibility")
-	useSudo := fs.Bool("sudo", false, "Run with sudo")
-	sudoUser := fs.String("sudo-user", "", "Run as specified user")
-	sudoLogin := fs.Bool("sudo-login", false, "Login shell (-i)")
-	var env envFlags
-	fs.Var(&env, "e", "Set environment variable (KEY=VALUE); repeatable")
-	fs.Var(&env, "env", "Set environment variable (KEY=VALUE); repeatable")
-
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	resolvedPassword, err := passwordFromFlags(*password, *passwordStdin)
-	if err != nil {
-		return err
-	}
-	if err := validatePort(*port); err != nil {
-		return err
-	}
-	if err := validateTimeout(*timeout); err != nil {
-		return err
-	}
-	if err := validateTimeout(*connectTimeout); err != nil {
-		return err
-	}
-
-	userName, host, err := parseDestination(dest)
-	if err != nil {
-		return err
-	}
-	var proxyJump string
-	host, userName, *port, *keyPath, proxyJump = applySSHConfig(host, userName, *port, *keyPath,
-		strings.Contains(dest, "@"), flagWasSet(fs, "p"), flagWasSet(fs, "i"))
-
-	params := protocol.ConnectParams{
-		Name:      *name,
-		User:      userName,
-		Host:      host,
-		Port:      *port,
-		Password:  resolvedPassword,
-		KeyPath:   *keyPath,
-		ProxyJump: proxyJump,
-		Timeout:   *connectTimeout,
-	}
-
-	result, err := sendRequestWithTimeout(protocol.MsgConnect, params, connectRPCDeadline(*connectTimeout))
-	if err != nil {
-		return err
-	}
-
-	var info protocol.SessionInfo
-	if err := json.Unmarshal(result, &info); err != nil {
-		return fmt.Errorf("failed to parse result: %w", err)
-	}
-
-	if fs.NArg() == 0 {
-		// Connect only.
-		fmt.Printf("Connected: %s@%s (name: %s, type: %s)\n", info.User, info.Host, info.Name, info.Type)
-		return nil
-	}
-	input, err := readCommandStdin(*stdin, *stdinFile)
-	if err != nil {
-		return err
-	}
-
-	// Exec on the (new or existing) session. --pswd doubles as the sudo
-	// password: it is the same account password in the common case.
-	execParams := protocol.ExecParams{
-		TaskID:  newTaskID(),
-		Name:    info.Name,
-		Command: withEnv(joinCommandArgs(fs.Args()), env),
-		Cwd:     *cwd,
-		Timeout: *timeout,
-		Sudo: protocol.SudoOptions{
-			Enabled:  *useSudo,
-			Password: resolvedPassword,
-			User:     *sudoUser,
-			Login:    *sudoLogin,
-		},
-		Stdin: input,
-	}
-
-	if *stream {
-		if len(input) > 0 {
-			return fmt.Errorf("--stdin/--stdin-file are not supported with --stream")
-		}
-		fmt.Fprintf(os.Stderr, "Task ID: %s\n", execParams.TaskID)
-		return sendStreamRequest(protocol.MsgExecStream, execParams, *timeout)
-	}
-
-	execResult, err := sendRequestWithCmdTimeout(protocol.MsgExec, execParams, *timeout)
-	if err != nil {
-		return err
-	}
-	return printExecResult(execResult, *rawOut)
 }
 
 // splitRemoteSpec parses a scp-style endpoint "session:path". Session names

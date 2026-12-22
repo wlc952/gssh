@@ -40,6 +40,13 @@ func connectRPCDeadline(timeoutSeconds int) time.Duration {
 // client socket deadline fires.
 const socketDeadlineBuffer = 30 * time.Second
 
+func transferRPCDeadline(timeoutSeconds int) time.Duration {
+	if timeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(timeoutSeconds)*time.Second + socketDeadlineBuffer
+}
+
 // daemonReadyTimeout is how long to wait for a freshly spawned daemon to
 // accept connections.
 const daemonReadyTimeout = 5 * time.Second
@@ -92,7 +99,6 @@ func dialDaemon() (net.Conn, error) {
 		return nil, err
 	}
 
-	fmt.Fprintln(os.Stderr, "Starting gssh daemon...")
 	if serr := startDaemon(); serr != nil {
 		return nil, fmt.Errorf("failed to start daemon: %w", serr)
 	}
@@ -161,28 +167,28 @@ func sendRequest(method uint16, params interface{}) ([]byte, error) {
 	return sendRequestWithTimeout(method, params, rpcTimeout)
 }
 
-// sendRequestWithCmdTimeout is like sendRequest but extends the socket deadline
-// to accommodate a user-specified command timeout (e.g. from -t flag).
-// cmdTimeoutSecs == 0 means no command timeout → use rpcTimeout.
-func sendRequestWithCmdTimeout(method uint16, params interface{}, cmdTimeoutSecs int) ([]byte, error) {
-	deadline := rpcTimeout
-	if cmdTimeoutSecs > 0 {
-		deadline = time.Duration(cmdTimeoutSecs)*time.Second + socketDeadlineBuffer
-	}
-	return sendRequestWithTimeout(method, params, deadline)
-}
-
 func sendRequestWithTimeout(method uint16, params interface{}, deadline time.Duration) ([]byte, error) {
 	conn, err := dialDaemon()
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(deadline)); err != nil {
-		return nil, fmt.Errorf("failed to set RPC deadline: %w", err)
+	return sendRequestOnConn(conn, method, params, deadline)
+}
+
+func sendRequestOnConn(conn net.Conn, method uint16, params interface{}, deadline time.Duration) ([]byte, error) {
+	return exchange(conn, method, params, deadline, nil)
+}
+
+func exchange(conn net.Conn, method uint16, params any, deadline time.Duration, chunk func([]byte) error) ([]byte, error) {
+	if deadline > 0 {
+		if err := conn.SetDeadline(time.Now().Add(deadline)); err != nil {
+			return nil, fmt.Errorf("failed to set RPC deadline: %w", err)
+		}
 	}
 
 	var payload []byte
+	var err error
 	if params != nil {
 		payload, err = protocol.EncodePayload(params)
 		if err != nil {
@@ -197,89 +203,29 @@ func sendRequestWithTimeout(method uint16, params interface{}, deadline time.Dur
 		return nil, fmt.Errorf("failed to send request: %w", err)
 	}
 
-	resp, err := imsg.ReadMessage(conn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.Type == protocol.MsgError {
-		var errPayload protocol.ErrorPayload
-		if err := json.Unmarshal(resp.Payload, &errPayload); err != nil {
-			return nil, fmt.Errorf("RPC error (unparseable)")
-		}
-		return nil, &RPCError{Payload: errPayload}
-	}
-
-	return resp.Payload, nil
-}
-
-// sendStreamRequest sends a streaming exec request and prints output chunks to
-// stdout/stderr as they arrive, blocking until the server sends MsgStreamEnd.
-// When cmdTimeoutSecs > 0 the socket deadline is set to timeout + buffer;
-// when cmdTimeoutSecs == 0 (unlimited) no deadline is imposed.
-func sendStreamRequest(method uint16, params interface{}, cmdTimeoutSecs int) error {
-	conn, err := dialDaemon()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	if cmdTimeoutSecs > 0 {
-		deadline := time.Duration(cmdTimeoutSecs)*time.Second + socketDeadlineBuffer
-		if err := conn.SetDeadline(time.Now().Add(deadline)); err != nil {
-			return fmt.Errorf("failed to set deadline: %w", err)
-		}
-	}
-	// When cmdTimeoutSecs == 0, no deadline: the connection waits as long as needed.
-
-	payload, err := protocol.EncodePayload(params)
-	if err != nil {
-		return fmt.Errorf("failed to encode params: %w", err)
-	}
-
-	if err := imsg.WriteMessage(conn, imsg.NewImsg(method, payload)); err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
-	}
-
 	for {
-		msg, err := imsg.ReadMessage(conn)
+		resp, err := imsg.ReadMessage(conn)
 		if err != nil {
-			return fmt.Errorf("failed to read stream: %w", err)
+			return nil, fmt.Errorf("failed to read response: %w", err)
 		}
 
-		switch msg.Type {
-		case protocol.MsgStreamChunk:
-			var chunk protocol.StreamChunk
-			if err := json.Unmarshal(msg.Payload, &chunk); err != nil {
-				return fmt.Errorf("failed to decode chunk: %w", err)
-			}
-			if chunk.Stream == "stderr" {
-				os.Stderr.Write(chunk.Data)
-			} else {
-				os.Stdout.Write(chunk.Data)
-			}
-
-		case protocol.MsgStreamEnd:
-			var end protocol.StreamEnd
-			if err := json.Unmarshal(msg.Payload, &end); err != nil {
-				return fmt.Errorf("failed to decode stream end: %w", err)
-			}
-			if end.Error != "" {
-				return fmt.Errorf("%s", end.Error)
-			}
-			if end.ExitCode != 0 {
-				os.Exit(end.ExitCode)
-			}
-			return nil
-
-		case protocol.MsgError:
+		if resp.Type == protocol.MsgError {
 			var errPayload protocol.ErrorPayload
-			if err := json.Unmarshal(msg.Payload, &errPayload); err != nil {
-				return fmt.Errorf("RPC error (unparseable)")
+			if err := json.Unmarshal(resp.Payload, &errPayload); err != nil {
+				return nil, fmt.Errorf("RPC error (unparseable)")
 			}
-			return &RPCError{Payload: errPayload}
-
-		default:
-			return fmt.Errorf("unexpected message type during stream: %d", msg.Type)
+			return nil, &RPCError{Payload: errPayload}
 		}
+
+		if resp.Type == protocol.MsgPage && chunk != nil {
+			if err := chunk(resp.Payload); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if resp.Type != protocol.MsgResult && resp.Type != protocol.MsgPong {
+			return nil, fmt.Errorf("unexpected reply %d", resp.Type)
+		}
+		return resp.Payload, nil
 	}
 }

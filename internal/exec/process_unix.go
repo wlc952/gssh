@@ -15,7 +15,7 @@ func killProcessGroup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	// Kill the shell and all descendants (sudo, pipelines, etc.).
+	// Stop the entire process group, including shell pipelines.
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil {
 		_ = cmd.Process.Kill()
 	}

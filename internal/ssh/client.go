@@ -150,7 +150,6 @@ func connectWithTimeout(user, host string, port int, auth AuthConfig, timeout ti
 		authMethods = append(authMethods, ssh.KeyboardInteractive(handler.Challenge))
 	}
 
-	var agentConn net.Conn
 	if auth.KeyPath != "" {
 		methods, err := authFromKeyPath(auth.KeyPath)
 		if err != nil {
@@ -158,21 +157,31 @@ func connectWithTimeout(user, host string, port int, auth AuthConfig, timeout ti
 		}
 		authMethods = append(authMethods, methods...)
 	} else {
+		// x/crypto/ssh only tries each authentication method once. Put
+		// the agent and default identities in the same publickey method,
+		// including when the desktop agent is running but empty.
+		defaults := defaultSigners()
+		var agentConn net.Conn
 		if sock := os.Getenv("SSH_AUTH_SOCK"); sock != "" {
-			if conn, err := net.Dial("unix", sock); err == nil {
-				agentConn = conn
-				authMethods = append(authMethods, ssh.PublicKeysCallback(agent.NewClient(conn).Signers))
-			}
+			agentConn, _ = net.DialTimeout("unix", sock, timeout)
 		}
-		authMethods = append(authMethods, defaultKeyAuthMethods()...)
-	}
-	if agentConn != nil {
-		// The agent connection is only needed during the auth handshake.
-		defer agentConn.Close()
+		if agentConn != nil {
+			defer agentConn.Close()
+			authMethods = append(authMethods, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+				_ = agentConn.SetDeadline(time.Now().Add(timeout))
+				signers, err := agent.NewClient(agentConn).Signers()
+				if err != nil && len(defaults) == 0 {
+					return nil, err
+				}
+				return append(signers, defaults...), nil
+			}))
+		} else if len(defaults) > 0 {
+			authMethods = append(authMethods, ssh.PublicKeys(defaults...))
+		}
 	}
 
 	if len(authMethods) == 0 {
-		return nil, fmt.Errorf("no authentication method available: pass --pswd or -i, load a key into ssh-agent, or add a default key (~/.ssh/id_ed25519)")
+		return nil, fmt.Errorf("no authentication method available: pass --password-stdin or -i, load a key into ssh-agent, or add a default key (~/.ssh/id_ed25519)")
 	}
 
 	hostKeyCallback, err := getHostKeyCallback()
@@ -244,6 +253,13 @@ func connectWithTimeout(user, host string, port int, auth AuthConfig, timeout ti
 	}
 
 	return &Client{GoClient: goClient, upstream: jump}, nil
+}
+
+// Transport snapshots the current connection under the same lock as Close.
+func (c *Client) Transport() *ssh.Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.GoClient
 }
 
 // Close closes the SSH connection.
@@ -329,16 +345,16 @@ func authFromKeyPath(keyPath string) ([]ssh.AuthMethod, error) {
 	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil
 }
 
-// defaultKeyAuthMethods loads the standard ~/.ssh default keys that exist
+// defaultSigners loads the standard ~/.ssh default keys that exist
 // and are usable without a passphrase (same set ssh tries by default).
 // Passphrase-protected keys are skipped — they belong in ssh-agent.
-func defaultKeyAuthMethods() []ssh.AuthMethod {
+func defaultSigners() []ssh.Signer {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return nil
 	}
 
-	var methods []ssh.AuthMethod
+	var methods []ssh.Signer
 	for _, name := range []string{"id_ed25519", "id_ecdsa", "id_rsa", "id_dsa"} {
 		key, err := os.ReadFile(filepath.Join(homeDir, ".ssh", name))
 		if err != nil {
@@ -348,7 +364,7 @@ func defaultKeyAuthMethods() []ssh.AuthMethod {
 		if err != nil {
 			continue
 		}
-		methods = append(methods, ssh.PublicKeys(signer))
+		methods = append(methods, signer)
 	}
 	return methods
 }

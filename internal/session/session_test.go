@@ -21,6 +21,20 @@ func TestNewManager(t *testing.T) {
 	}
 }
 
+func TestAwaitClientCancelable(t *testing.T) {
+	sess := &SSHSession{Name: "prod", Status: StatusReconnecting}
+	cancel := make(chan struct{})
+	time.AfterFunc(10*time.Millisecond, func() { close(cancel) })
+
+	started := time.Now()
+	if _, err := sess.AwaitClientCancelable(time.Second, cancel); err == nil {
+		t.Fatal("expected cancellation error")
+	}
+	if elapsed := time.Since(started); elapsed >= 500*time.Millisecond {
+		t.Fatalf("cancellation took %s", elapsed)
+	}
+}
+
 func TestConnectLocal(t *testing.T) {
 	m := NewManager()
 

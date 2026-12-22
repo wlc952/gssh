@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -13,10 +11,10 @@ import (
 )
 
 type batchItem struct {
-	Host    string               `json:"host"`
-	Session string               `json:"session,omitempty"`
-	Result  *protocol.ExecResult `json:"result,omitempty"`
-	Error   string               `json:"error,omitempty"`
+	Host    string                 `json:"host"`
+	Session string                 `json:"session,omitempty"`
+	Result  *protocol.ExecResult   `json:"result,omitempty"`
+	Error   *protocol.ErrorPayload `json:"error,omitempty"`
 }
 
 // readBatchHosts loads one destination per line. Blank lines and # comments
@@ -48,120 +46,108 @@ func readBatchHosts(path string) ([]string, error) {
 }
 
 func handleBatch(args []string) error {
-	fs := flag.NewFlagSet("batch", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	file := fs.String("f", "", "Host file (one user@host destination per line)")
+	fs := newFlags("batch")
+	file := fs.String("f", "", "Host file")
 	parallel := fs.Int("parallel", 4, "Maximum concurrent hosts")
-	port := fs.Int("p", 22, "SSH port")
-	keyPath := fs.String("i", "", "SSH key path")
-	password := fs.String("pswd", "", "SSH password")
-	passwordStdin := fs.Bool("password-stdin", false, "Read SSH password from stdin")
-	timeout := fs.Int("t", 0, "Command timeout in seconds")
-	connectTimeout := fs.Int("connect-timeout", 10, "SSH connection timeout in seconds")
-	jsonOut := fs.Bool("json", true, "Print one JSON result per host")
-	rawOut := fs.Bool("raw", false, "Print human-readable output")
+	raw := fs.Bool("raw", false, "Print raw results")
+	fs.Bool("json", true, "JSON Lines output")
+	var ssh sshFlags
+	ssh.bind(fs)
 	var env envFlags
-	fs.Var(&env, "e", "Set environment variable (KEY=VALUE); repeatable")
-	fs.Var(&env, "env", "Set environment variable (KEY=VALUE); repeatable")
+	fs.Var(&env, "e", "KEY=VALUE")
+	fs.Var(&env, "env", "KEY=VALUE")
+	var params protocol.ExecParams
+	fs.IntVar(&params.Timeout, "t", 0, "Command deadline")
+	fs.StringVar(&params.Cwd, "cwd", "", "Working directory")
+	outputFlags(fs, &params.OutputOptions)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	// Keep track of whether -p/-i were explicitly supplied. SSH config values
-	// should fill defaults, but must never override an explicit batch flag.
-	portExplicit, keyExplicit := false, false
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "p":
-			portExplicit = true
-		case "i":
-			keyExplicit = true
-		}
-	})
-	if *file == "" {
-		return fmt.Errorf("host file required: gssh batch -f hosts [flags] command")
+	if *file == "" || *parallel < 1 || fs.NArg() == 0 {
+		return fmt.Errorf("usage: gssh batch -f hosts [--parallel N] -- command")
 	}
-	if *parallel < 1 {
-		return fmt.Errorf("--parallel must be at least 1")
-	}
-	if err := validatePort(*port); err != nil {
+	if err := ssh.validate(fs); err != nil {
 		return err
 	}
-	if err := validateTimeout(*timeout); err != nil {
+	if err := validateTimeout(params.Timeout); err != nil {
 		return err
 	}
-	if err := validateTimeout(*connectTimeout); err != nil {
+	if err := params.OutputOptions.Validate(); err != nil {
 		return err
-	}
-	if fs.NArg() == 0 {
-		return fmt.Errorf("command required")
 	}
 	hosts, err := readBatchHosts(*file)
 	if err != nil {
 		return err
 	}
-	resolvedPassword, err := passwordFromFlags(*password, *passwordStdin)
+	password, err := readPassword(ssh.passwordStdin)
 	if err != nil {
 		return err
 	}
-	command := withEnv(joinCommandArgs(fs.Args()), env)
-
-	results := make([]batchItem, len(hosts))
-	sem := make(chan struct{}, *parallel)
-	var wg sync.WaitGroup
-	for i, dest := range hosts {
-		wg.Add(1)
-		go func(i int, dest string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			item := batchItem{Host: dest}
-			userName, host, e := parseDestination(dest)
-			var ce error
-			if e == nil {
-				host, userName, batchPort, batchKey, proxyJump := applySSHConfig(host, userName, *port, *keyPath, strings.Contains(dest, "@"), portExplicit, keyExplicit)
-				cp := protocol.ConnectParams{User: userName, Host: host, Port: batchPort, Password: resolvedPassword, KeyPath: batchKey, Timeout: *connectTimeout, ProxyJump: proxyJump}
-				payload, connectErr := sendRequestWithTimeout(protocol.MsgConnect, cp, connectRPCDeadline(*connectTimeout))
-				ce = connectErr
-				if ce == nil {
-					var info protocol.SessionInfo
-					if ce = json.Unmarshal(payload, &info); ce == nil {
-						item.Session = info.Name
-						p := protocol.ExecParams{TaskID: newTaskID(), Name: info.Name, Command: command, Timeout: *timeout}
-						payload, ce = sendRequestWithCmdTimeout(protocol.MsgExec, p, *timeout)
-						if ce == nil {
-							var r protocol.ExecResult
-							ce = json.Unmarshal(payload, &r)
-							item.Result = &r
-						}
-					}
-				}
-			}
-			if e != nil {
-				ce = e
-			}
-			if ce != nil {
-				item.Error = ce.Error()
-			}
-			results[i] = item
-		}(i, dest)
-	}
-	wg.Wait()
+	params.Command = withEnv(joinCommandArgs(fs.Args()), env)
 	failures := 0
-	for _, item := range results {
-		if item.Error != "" || item.Result == nil || item.Result.ExitCode != 0 {
+	var outputErr error
+	// Workers hand off finished hosts immediately. Neither goroutine count
+	// nor buffered result memory scales with the size of the inventory.
+	for item := range batchResults(hosts, *parallel, func(host string) batchItem {
+		item := batchItem{Host: host}
+		info, err := ssh.connect(host, "", password)
+		if err == nil {
+			item.Session = info.Name
+			p := params
+			p.Name, p.TaskID = info.Name, newTaskID()
+			page, requestErr := requestPage(protocol.MsgSubmit, p, false, transferRPCDeadline(p.Timeout))
+			if requestErr == nil {
+				text := page.Text()
+				item.Result = &text
+				return item
+			}
+			err = submissionError(requestErr, p)
+		}
+		e := cliError(err)
+		item.Error = &e
+		return item
+	}) {
+		if item.Error != nil || item.Result.Status != protocol.Succeeded {
 			failures++
 		}
-		if *jsonOut && !*rawOut {
-			b, _ := json.Marshal(item)
-			fmt.Println(string(b))
-		} else if item.Error != "" {
-			fmt.Fprintf(os.Stderr, "%s: %s\n", item.Host, item.Error)
+		if !*raw {
+			if err := printJSON(item); err != nil {
+				outputErr = err
+			}
+		} else if item.Error != nil {
+			fmt.Fprintf(os.Stderr, "%s: %s\n", item.Host, item.Error.Message)
 		} else {
-			fmt.Printf("%s: exit=%d\n%s", item.Host, item.Result.ExitCode, item.Result.Stdout)
+			fmt.Printf("%s: %s\n%s", item.Host, item.Result.Status, item.Result.Stdout)
+			fmt.Fprint(os.Stderr, item.Result.Stderr)
 		}
 	}
+	if outputErr != nil {
+		return outputErr
+	}
 	if failures > 0 {
-		return fmt.Errorf("batch completed with %d/%d failures", failures, len(results))
+		return fmt.Errorf("batch completed with %d/%d failures", failures, len(hosts))
 	}
 	return nil
+}
+
+func batchResults(hosts []string, parallel int, run func(string) batchItem) <-chan batchItem {
+	in := make(chan string)
+	out := make(chan batchItem)
+	var wg sync.WaitGroup
+	for range min(parallel, len(hosts)) {
+		wg.Go(func() {
+			for host := range in {
+				out <- run(host)
+			}
+		})
+	}
+	go func() {
+		for _, host := range hosts {
+			in <- host
+		}
+		close(in)
+		wg.Wait()
+		close(out)
+	}()
+	return out
 }

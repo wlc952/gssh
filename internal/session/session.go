@@ -33,8 +33,6 @@ type Session interface {
 	Close() error
 	IsLocal() bool
 	GetCreatedAt() time.Time
-	GetLastCmd() string
-	SetLastCmd(cmd string)
 }
 
 // SSHSession represents a remote SSH session.
@@ -49,7 +47,6 @@ type SSHSession struct {
 	Status    Status
 	Client    *sshclient.Client
 	CreatedAt time.Time
-	LastCmd   string
 	mu        sync.RWMutex
 	// reconnMu serializes dial-and-adopt cycles (initial connect excluded)
 	// so concurrent reconnect attempts cannot double-dial and leak a client.
@@ -75,18 +72,6 @@ func (s *SSHSession) SetStatus(st Status) {
 	s.Status = st
 }
 
-func (s *SSHSession) GetLastCmd() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.LastCmd
-}
-
-func (s *SSHSession) SetLastCmd(cmd string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.LastCmd = cmd
-}
-
 func (s *SSHSession) Close() error {
 	s.mu.Lock()
 	client := s.Client
@@ -105,7 +90,7 @@ func (s *SSHSession) GetSSHClient() *ssh.Client {
 	if s.Client == nil {
 		return nil
 	}
-	return s.Client.GoClient
+	return s.Client.Transport()
 }
 
 func (s *SSHSession) GetPassword() string {
@@ -151,8 +136,21 @@ func (s *SSHSession) SetClient(client *sshclient.Client) {
 // Callers such as exec use this so a command fired while a connect or
 // reconnect is still dialing waits for the outcome instead of failing.
 func (s *SSHSession) AwaitClient(timeout time.Duration) (*ssh.Client, error) {
+	return s.AwaitClientCancelable(timeout, nil)
+}
+
+// AwaitClientCancelable waits for a connected SSH client or returns when the
+// caller cancels while the session is connecting or reconnecting.
+func (s *SSHSession) AwaitClientCancelable(timeout time.Duration, cancel <-chan struct{}) (*ssh.Client, error) {
 	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
 	for {
+		select {
+		case <-cancel:
+			return nil, fmt.Errorf("waiting for session %q was canceled", s.Name)
+		default:
+		}
 		switch s.GetStatus() {
 		case StatusConnected:
 			if c := s.GetSSHClient(); c != nil {
@@ -164,7 +162,11 @@ func (s *SSHSession) AwaitClient(timeout time.Duration) (*ssh.Client, error) {
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("timed out waiting for session %q to connect", s.Name)
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-cancel:
+			return nil, fmt.Errorf("waiting for session %q was canceled", s.Name)
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -175,7 +177,6 @@ type LocalSession struct {
 	User      string // current OS user
 	Status    Status // always "connected"
 	CreatedAt time.Time
-	LastCmd   string
 	mu        sync.RWMutex
 }
 
@@ -196,18 +197,6 @@ func (s *LocalSession) SetStatus(st Status) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Status = st
-}
-
-func (s *LocalSession) GetLastCmd() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.LastCmd
-}
-
-func (s *LocalSession) SetLastCmd(cmd string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.LastCmd = cmd
 }
 
 func (s *LocalSession) Close() error {

@@ -1,11 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
 
+	"gssh/internal/protocol"
 	"gssh/internal/socketpath"
+	sshconfig "gssh/internal/ssh"
 )
 
 var (
@@ -18,37 +23,66 @@ var (
 	allowAutoStart = true
 )
 
-func main() {
-	// Parse global -S flag first
-	args := os.Args[1:]
-	socketPath = socketpath.Default()
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-S" && i+1 < len(args) {
-			socketPath = args[i+1]
-			args = append(args[:i], args[i+2:]...)
-			i--
-		}
-	}
+type exitStatus int
 
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", e) }
+
+func cliError(err error) protocol.ErrorPayload {
+	var rpc *RPCError
+	if errors.As(err, &rpc) {
+		return rpc.Payload
+	}
+	return protocol.NewErrorPayload(err, "", "")
+}
+
+func main() {
+	if err := runCLI(os.Args[1:]); err != nil {
+		var status exitStatus
+		if errors.As(err, &status) {
+			os.Exit(int(status))
+		}
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage()
+			return
+		}
+		payload := cliError(err)
+		_ = json.NewEncoder(os.Stderr).Encode(payload)
+		if payload.Code == protocol.WaitTimeout {
+			os.Exit(124)
+		}
+		os.Exit(1)
+	}
+}
+
+func runCLI(args []string) error {
+	socketPath = socketpath.Default()
+	allowAutoStart = true
+	if len(args) > 0 && (args[0] == "-S" || args[0] == "--socket") {
+		if len(args) < 2 || args[1] == "" {
+			return fmt.Errorf("missing socket path")
+		}
+		socketPath = args[1]
+		args = args[2:]
+	}
 	if len(args) > 0 && (args[0] == "-v" || args[0] == "--version") {
 		fmt.Printf("gssh version %s\n", version)
-		os.Exit(0)
+		return nil
 	}
 
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		for _, arg := range args[1:] {
 			if arg == "--json" {
 				printJSONUsage()
-				return
+				return nil
 			}
 		}
 		printUsage()
-		os.Exit(0)
+		return nil
 	}
 
 	if len(args) < 1 {
 		printUsage()
-		os.Exit(1)
+		return nil
 	}
 
 	cmd := args[0]
@@ -67,24 +101,20 @@ func main() {
 	case "server":
 		err = runDaemon(subArgs)
 	case "connect":
-		err = handleConnect(subArgs)
+		err = handleExecution("connect", "", subArgs)
 	case "local":
 		err = handleLocal(subArgs)
 	case "kill":
 		err = handleKill(subArgs)
-	case "cancel":
-		err = handleCancel(subArgs)
+	case "cancel", "task", "logs", "wait", "forget":
+		err = handleTask(cmd, subArgs)
 	case "tasks":
 		err = handleTasks(subArgs)
 	case "batch":
 		err = handleBatch(subArgs)
-	case "exec":
-		err = handleExec(subArgs)
-	case "run":
-		err = handleRun(subArgs)
-	case "list", "ls":
-		err = handleList(subArgs)
-	case "status":
+	case "exec", "run":
+		err = handleExecution(cmd, "", subArgs)
+	case "list", "ls", "status":
 		err = handleList(subArgs)
 	case "use":
 		err = handleUse(subArgs)
@@ -96,8 +126,6 @@ func main() {
 		err = handleForwardClose(subArgs)
 	case "scp", "sync":
 		err = handleSCP(subArgs)
-	case "sftp":
-		err = handleSFTP(subArgs)
 	case "ping":
 		err = handlePing()
 	case "stop":
@@ -106,7 +134,7 @@ func main() {
 		for _, arg := range subArgs {
 			if arg == "--json" {
 				printJSONUsage()
-				return
+				return nil
 			}
 		}
 		printUsage()
@@ -116,85 +144,57 @@ func main() {
 		err = handleCompletion(subArgs)
 	default:
 		// ssh-style shorthand: `gssh user@host [flags] [command...]`
-		if strings.Contains(cmd, "@") {
-			err = handleDestination(cmd, subArgs)
+		cfg, _ := sshconfig.ResolveHostConfig(cmd)
+		if strings.Contains(cmd, "@") || cfg.HostName != "" {
+			err = handleExecution("ssh", cmd, subArgs)
 			break
 		}
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", cmd)
-		printUsage()
-		os.Exit(1)
+		return fmt.Errorf("unknown command %q", cmd)
 	}
-
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
+	return err
 }
 
 func printUsage() {
-	fmt.Printf(`gssh - SSH session multiplexer for agents v%s
+	fmt.Printf(`gssh %s | Remote tasks for agents
 
-Usage (ssh-style):
-  gssh user@host [-p port] [-i key] [--pswd pw|--password-stdin] [-n name] Connect (creates session)
-  gssh user@host [-p port] [-e KEY=VALUE] [flags] "command"   Connect if needed, then exec
-  gssh connect user@host [-p port] [-i key] [--pswd pw|--password-stdin] Same, explicit subcommand
+  gssh user@host [flags] [command]       Connect or execute over SSH
+  gssh alias [flags] [command]           Use a configured HostName alias
+  gssh connect [-p port] [-i key] [-n name] [--password-stdin] user@host
+  gssh exec [-n session] [flags] command
+  gssh run [flags] command               Run on this machine
+  gssh batch -f hosts [--parallel N] [flags] -- command
 
-  Auth: with no flags, tries ssh-agent then ~/.ssh default keys
-  (id_ed25519, id_ecdsa, id_rsa) — just like ssh. Use --pswd for password.
+  gssh tasks [--all] [--limit N]         Active tasks or recent history
+  gssh task ID                           Status and exit code
+  gssh logs ID [--tail N | --offset N] [--max-output 64K] [--raw | --follow]
+  gssh wait ID [-t seconds] [--tail N] [--max-output 64K] [--raw]
+  gssh cancel ID                         Request cancellation
+  gssh forget ID                         Delete a finished command and logs
 
-Session commands:
-  gssh local [-n name]                           Create local session
-  gssh exec [-n name] [-t timeout] [-e KEY=VALUE] [--stream] [--raw] [--sudo ...] "command"
-  gssh run [-t timeout] [-e KEY=VALUE] [--stream] [--raw] [--sudo ...] "command"  One-off local exec
-  gssh list | ls | status [--json]               List session status
-  gssh use <name> [--pswd pw|--password-stdin] [-i key] Switch default / reconnect session
-  gssh kill [-n name]                            Kill session
-  gssh cancel <task_id>                          Cancel a running streamed command
-  gssh tasks                                     List running streamed commands
-  gssh batch -f hosts --parallel 16 -- "uname -a"  Execute on hosts concurrently (JSON lines)
+  gssh local [-n name] | list [--json] | use name | kill name
+  gssh scp|sync [-t seconds] [--task-id ID] source destination
+  gssh forward [-n name] -L local:remote | -R remote:local [--bind addr|--public]
+  gssh forwards [--json] | forward-close ID
+  gssh start | stop | ping | server
+  gssh completion bash|zsh|fish | help --json | --version
+  gssh -S socket ...                     Default %s
 
-Transfers & forwards (scp/ssh-style):
-  gssh scp <src> <dst>                           One side is session:path (upload or download)
-  gssh sync <src> <dst>                          Alias of scp (transfers skip unchanged files)
-  gssh sftp [-n name] ls|mkdir|rm <path>
-  gssh forward [-n name] -L localPort:remotePort
-  gssh forward [-n name] -R remotePort:localPort [--bind addr|--public]
-  gssh forwards [--json]                         List forwards
-  gssh forward-close <id>                        Close forward (ID or unique prefix)
+Execution flags
+  --detach                 Submit and return a task ID immediately
+  --task-id ID             Reserve a unique ID until explicitly forgotten
+  --stream                 Follow raw output, cancel on disconnect
+  --raw                    Raw output instead of JSON
+  --max-output SIZE        Result byte limit, default 64K and maximum 512K
+  --tail N                 Last N lines of each stream within the byte limit
+  -t seconds               Command deadline, zero means unlimited
+  --cwd directory          Working directory
+  -e KEY=VALUE             Repeatable environment setting
+  --stdin | --stdin-file path
+  --connect-timeout seconds   SSH connection deadline (default 10)
 
-Daemon:
-  gssh start | stop | ping                       Daemon starts automatically when needed
-  gssh server                                    Run daemon in foreground (internal)
-  gssh completion <bash|zsh|fish>                Generate shell completion script
-  gssh -v, --version
-  gssh -S <socket_path> ...                      Override socket (default: %s)
-
-Exec options:
-  -t timeout        Command timeout in seconds
-  --stream          Stream stdout/stderr in real-time (for long-running commands)
-  --task-id         Optional task ID, printed for streamed cancellation
-  --raw             Raw stdout/stderr instead of the default JSON result
-  --sudo            Run with sudo (password via stdin, no shell injection)
-  --pswd            Sudo password (on connect: SSH password; doubles as sudo
-                    password in the user@host shorthand when --sudo is set)
-  --password-stdin  Read SSH password from stdin (safer for scripts; connect/use)
-  --sudo-user       Run as specified user
-  --sudo-login      Login shell (-i)
-
-Non-stream exec prints {"stdout","stderr","exit_code"} JSON by default and
-exits with the command's exit code, so shell &&-chains still work.
-
-The daemon starts automatically when any command needs it; "gssh start" is
-only needed to control startup explicitly. Daemon logs go to ~/.gssh/server.log.
-
-Examples:
-  gssh admin@10.0.1.1                            Connect with default key / agent
-  gssh admin@10.0.1.1 -p 7080 --pswd secret      Connect with port + password
-  gssh admin@10.0.1.1 "df -h"                    One-off exec (reuses session, JSON out)
-  gssh admin@10.0.1.1 --raw "tail -20 app.log"   Raw output for humans/pipes
-  gssh exec -n production -t 30 "make build"
-  gssh scp ./app.zip production:/opt/
-  gssh scp production:/var/log/app.log ./logs/
-  gssh forward -n production -L 8080:80
+Example
+  gssh exec -n dev --detach --task-id build-42 'make -j4'
+  gssh logs build-42 --tail 50
+  gssh wait build-42
 `, version, socketpath.Default())
 }

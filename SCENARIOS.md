@@ -1,53 +1,66 @@
-# gssh 应用场景与产品路线
+# gssh 使用场景
 
-## 定位
+## 跨终端跟进一次构建
 
-gssh 面向**需要从程序可靠地调用多台机器的自动化客户端**：AI Agent、CI/CD Runner、运维脚本和开发者本地工具。它把 SSH 连接生命周期（建立、复用、断线重连、端口转发）交给常驻 daemon 管理，同时以 ssh/scp 兼容的命令行提供结构化输出。远端只需标准 SSH 服务，适合不能安装 Agent 的生产环境。
+假设 `builder` 是 `~/.ssh/config` 中设置了 HostName 的主机，项目目录已存在。把任务 ID 保存在工单或 CI 记录里，后续客户端只需 ID 即可找回结果。
 
-交互式终端工具（tmux、mosh）和大规模配置编排工具（Ansible、Parallel-SSH）仍有明确边界；gssh 的优势是单机安装、按需启动、低延迟复用、JSON/流式输出以及 API 可预测。
+```sh
+gssh builder --detach --task-id build-104 --cwd /srv/project -t 1800 'make -j4'
+gssh logs build-104 --tail 20 --follow
+```
 
-## 典型用户与场景
+关闭日志窗口后，下一次终端或 Agent 对话仍可使用同一用户的 daemon。
 
-| 用户 | 场景 | 当前价值 | 关键缺口 |
-| --- | --- | --- | --- |
-| AI Agent/LLM 工具 | 反复执行检查、部署、收集日志；命令可能持续数分钟 | JSON 结果、超时、流式帧、自动重连、审计 | 缺少取消/任务 ID、stdin、环境和工作目录；错误码/错误类型不够稳定 |
-| CI/CD Runner | 构建、发布、健康检查、失败重试 | 非交互、连接复用、SFTP、端口转发 | 缺少幂等重试策略、并行多主机、秘密从环境/文件安全注入、结构化日志关联 |
-| SRE/运维脚本 | 临时登录多台主机、拉日志、执行修复 | ssh 风格 CLI、会话持久、断线恢复 | 缺少 host 别名/配置文件、批量 fan-out、权限与策略控制、可观测指标 |
-| 开发者 | 本地开发环境 + 测试机之间复制文件、访问内网服务 | local 会话、sync、-L/-R 转发 | 缺少 shell 补全、友好诊断、交互式 PTY（明确边界） |
+```sh
+gssh tasks --all --limit 10
+gssh task build-104
+gssh wait build-104 --timeout 60 --max-output 16K
+```
 
-## 现有痛点与改进优先级
+如果 `wait` 的错误码为 `-32004`，可以继续等待。若任务状态为 `unknown`，先核对构建产物或业务记录。连接恢复后 gssh 不会重新提交该命令。
 
-### P0（直接影响可靠性和自动化采用）
+## 小预算读取大量输出
 
-1. **可取消的异步任务（已实现流式 exec）**：流式 exec 分配 task ID，提供 `gssh tasks` 和 `gssh cancel`；客户端断开时清理本地进程组或远端 SSH session。transfer/forward 的任务化仍可继续扩展。
-2. **统一错误模型（已实现）**：失败返回稳定的 JSON（`code`, `message`, `retryable`, `session`, `task_id`），CLI 同时保留人类可读文本。
-3. **安全凭据入口（已实现基础能力）**：支持 `--password-stdin`，禁止 SSH 密码进入 argv；凭据 FD/外部命令和审计脱敏仍可扩展。
-4. **连接和命令超时分离（已实现基础能力）**：`--connect-timeout` 控制 SSH 建连/认证，`-t` 控制命令执行；idle/transfer 专用超时仍可扩展。
+一次只读取 8 KiB，脚本根据字节游标继续，不依赖日志行长度。下面的例子用 Python 标准库读取一个已结束任务的所有保留页。两条流分别输出，逐页 JSON 适合文本，处理二进制时使用 CLI 的 `--raw`。
 
-### P1（扩大适用场景）
+```python
+import json
+import subprocess
+import sys
 
-5. **批量并行执行（已实现基础能力）**：`gssh batch -f hosts.txt --parallel 16 -- "uname -a"`，每台主机独立超时、按输入顺序聚合 JSON，失败汇总。
-6. **配置档案和 Host 别名（已实现单跳能力）**：读取 `~/.ssh/config` 的 Host/HostName/User/Port/IdentityFile/ProxyJump，命令行参数优先；多跳和独立 gssh 配置格式仍可扩展。
-7. **命令上下文（已实现）**：支持 `--cwd`、`--env KEY=VALUE`、`--stdin` 和 `--stdin-file`；流式 stdin 暂不支持以避免输入生命周期歧义。
-8. **可观测性**：`gssh status --json` 提供会话延迟、重连次数、活动任务、转发状态；可选 Prometheus endpoint，审计记录 request/task/session ID。
-9. **传输增强（已实现基础续传）**：SFTP 对严格前缀文件自动断点续传；校验和、限速、压缩选项仍可扩展。
+def gssh(*args):
+    return json.loads(subprocess.check_output(["gssh", *args]))
 
-### P2（体验和生态）
+task_id = "build-104"
+info = gssh("task", task_id)
+offset = info["first_offset"]
+while offset < info["total_bytes"]:
+    page = gssh("logs", task_id, "--offset", str(offset), "--max-output", "8K")
+    sys.stdout.write(page["stdout"])
+    sys.stderr.write(page["stderr"])
+    offset = page["next_offset"]
+```
 
-10. **Shell 完成与机器可读帮助（已实现）**：`gssh completion bash|zsh|fish` 生成补全脚本，`gssh help --json` 描述命令、参数和 capabilities，便于 IDE/Agent 发现能力。
-11. **插件化认证/代理**：PKCS#11、硬件密钥、ProxyCommand/JumpHost；保持远端零安装。
-12. **受控 TTY（暂不启用）**：当前继续保持纯非交互模型；需要交互式 shell 时使用 OpenSSH/tmux/mosh，后续若实现必须显式 opt-in 并定义审计和会话边界。
+`first_offset` 大于 0 表示较旧输出已轮转。下载完整构建产物时应使用 `gssh scp`。
 
-## 与相邻工具的边界
+## 多台主机的检查
 
-- **OpenSSH**：功能最全、交互体验最佳；gssh 通过 daemon 复用和 JSON/重连降低 Agent 集成成本，不替代复杂 SSH 配置。
-- **tmux**：解决终端复用和人工接管；gssh 解决程序化 RPC、结构化结果和生命周期管理。
-- **mosh**：适合高延迟网络下的交互终端；gssh 侧重可审计、可重试的命令和转发。
-- **Ansible/Parallel-SSH**：适合声明式批量编排；gssh 保持轻量单二进制，可作为其底层执行器。
+```sh
+printf '%s\n' web-a web-b web-c > hosts.txt
+gssh batch -f hosts.txt --parallel 3 --connect-timeout 8 -t 20 -- 'uname -a'
+```
 
-## 建议的验证指标
+每台主机结束就输出一行。调用方按 `host` 关联检查结果，可用该行的 `result.task_id` 查询历史。连接或提交失败时该行包含 `error`。批量命令的退出码只反映整批是否成功。
 
-- 重复命令的中位延迟相对新建 SSH 降低比例（目标 ≥50%）。
-- 网络抖动下命令成功率、自动重连恢复时间（P95）。
-- Agent 解析失败率（结构化错误/输出）。
-- 批量执行吞吐与失败隔离；秘密出现在进程表/审计日志中的次数应为 0。
+## 复制文件与取消
+
+```sh
+gssh connect -n dev user@host
+gssh sync --timeout 300 --task-id upload-104 ./dist dev:/srv/project/dist
+```
+
+在另一个终端用 `gssh tasks` 查看进度中的传输，必要时执行 `gssh cancel upload-104`。传输通过独立 SFTP 通道进行。断开或取消不会主动关闭共享 SSH 连接。重新传输时，严格前缀文件可以续传，目录跳过候选文件前还会比对内容。
+
+## 使用边界
+
+交互式 shell、需要 PTY 的程序或依赖复杂 OpenSSH 配置时直接使用 ssh。需要在本机 daemon 消失后仍能接管远端进程时，应采用远端作业系统或终端管理工具。gssh 的后台任务由本机 daemon 管理，历史记录能恢复到最近一次持久化状态。

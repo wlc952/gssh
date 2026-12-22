@@ -58,7 +58,7 @@ func TestDefaultKeyAuthMethodsSkipsMissingAndBadKeys(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
-	if got := defaultKeyAuthMethods(); len(got) != 0 {
+	if got := defaultSigners(); len(got) != 0 {
 		t.Fatalf("expected no methods with empty ~/.ssh, got %d", len(got))
 	}
 
@@ -70,7 +70,7 @@ func TestDefaultKeyAuthMethodsSkipsMissingAndBadKeys(t *testing.T) {
 	if err := os.WriteFile(sshDir+"/id_ed25519", []byte("not a key"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := defaultKeyAuthMethods(); len(got) != 0 {
+	if got := defaultSigners(); len(got) != 0 {
 		t.Fatalf("expected unparseable key to be skipped, got %d methods", len(got))
 	}
 }

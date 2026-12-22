@@ -62,6 +62,14 @@ func (r *safeRoot) openFileResume(relPath string, perm os.FileMode) (*os.File, e
 	return os.OpenFile(full, os.O_CREATE|os.O_WRONLY, perm.Perm())
 }
 
+func (r *safeRoot) openFileRead(relPath string) (*os.File, error) {
+	cleanRel, err := cleanRelPath(relPath)
+	if err != nil || cleanRel == "" {
+		return nil, fmt.Errorf("invalid destination relative path: %s", relPath)
+	}
+	return os.Open(filepath.Join(r.path, cleanRel))
+}
+
 // ensureDir creates relPath (and any missing parents) under the root.
 func (r *safeRoot) ensureDir(relPath string, mode os.FileMode) error {
 	cleanRel, err := cleanRelPath(relPath)

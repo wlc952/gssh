@@ -16,15 +16,7 @@ type SessionInfo struct {
 	Port      int    `json:"port,omitempty"`
 	Status    string `json:"status"`
 	KeyPath   string `json:"key_path,omitempty"`
-	LastCmd   string `json:"last_cmd,omitempty"`
 	CreatedAt int64  `json:"created_at"` // Unix timestamp
-}
-
-// ExecResult represents command execution output.
-type ExecResult struct {
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	ExitCode int    `json:"exit_code"`
 }
 
 // ForwardInfo represents a port forward entry.
@@ -43,14 +35,6 @@ type TransferResult struct {
 	Message  string `json:"message"`
 	Bytes    int64  `json:"bytes"`
 	Duration int64  `json:"duration_ms"`
-}
-
-// SudoOptions for sudo command execution.
-type SudoOptions struct {
-	Enabled  bool   `json:"enabled"`
-	Password string `json:"password,omitempty"`
-	User     string `json:"user,omitempty"`
-	Login    bool   `json:"login,omitempty"`
 }
 
 // --- Request Params (decoded from imsg payload JSON) ---
@@ -85,33 +69,9 @@ type UseParams struct {
 	KeyPath  string `json:"key_path,omitempty"`
 }
 
-type ExecParams struct {
-	TaskID  string      `json:"task_id,omitempty"`
-	Name    string      `json:"name,omitempty"`
-	Command string      `json:"command"`
-	Cwd     string      `json:"cwd,omitempty"`
-	Timeout int         `json:"timeout,omitempty"`
-	Sudo    SudoOptions `json:"sudo,omitempty"`
-	Stdin   []byte      `json:"stdin,omitempty"`
-}
-
-type LocalExecParams struct {
-	TaskID  string      `json:"task_id,omitempty"`
-	Command string      `json:"command"`
-	Cwd     string      `json:"cwd,omitempty"`
-	Timeout int         `json:"timeout,omitempty"`
-	Sudo    SudoOptions `json:"sudo,omitempty"`
-	Stdin   []byte      `json:"stdin,omitempty"`
-}
-
-// CancelParams identifies a running streaming task.
+// CancelParams identifies a running command or transfer task.
 type CancelParams struct {
 	TaskID string `json:"task_id"`
-}
-
-type TaskInfo struct {
-	TaskID string `json:"task_id"`
-	Status string `json:"status"`
 }
 
 type ForwardParams struct {
@@ -134,25 +94,7 @@ type SCPParams struct {
 	Source   string `json:"source"`
 	Dest     string `json:"dest"`
 	IsUpload bool   `json:"is_upload"`
-}
-
-type SFTPParams struct {
-	TaskID  string `json:"task_id,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Command string `json:"command"` // "ls", "mkdir", "rm"
-	Path    string `json:"path"`
-}
-
-// StreamChunk carries an incremental chunk of command output during streaming exec.
-type StreamChunk struct {
-	Stream string `json:"stream"` // "stdout" or "stderr"
-	Data   []byte `json:"data"`   // raw output bytes (JSON-encoded as base64)
-}
-
-// StreamEnd signals the end of a streaming exec, carrying the final exit code.
-type StreamEnd struct {
-	ExitCode int    `json:"exit_code"`
-	Error    string `json:"error,omitempty"` // set when a fatal (non-exit) error occurred
+	Timeout  int    `json:"timeout,omitempty"`
 }
 
 // --- Helper functions ---
@@ -192,6 +134,10 @@ func NewErrorPayload(err error, session, taskID string) ErrorPayload {
 		return p
 	}
 	p.Message = err.Error()
+	var coded interface{ ErrorCode() int }
+	if errors.As(err, &coded) {
+		p.Code = coded.ErrorCode()
+	}
 	var re RetryableError
 	if errors.As(err, &re) {
 		p.Retryable = re.Retryable()

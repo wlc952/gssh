@@ -3,7 +3,9 @@ package portforward
 import (
 	"fmt"
 	"net"
+	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -74,6 +76,108 @@ func TestStartRemoteForwardUsesJoinHostPortForIPv6(t *testing.T) {
 		t.Fatalf("remote address = %q, want [::1]:9000", gotAddr)
 	}
 }
+
+func TestRemoteForwardCloseUnblocksIdleConnection(t *testing.T) {
+	localListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer localListener.Close()
+	localPort := localListener.Addr().(*net.TCPAddr).Port
+	localConnCh := make(chan net.Conn, 1)
+	go func() {
+		conn, err := localListener.Accept()
+		if err == nil {
+			localConnCh <- conn
+		}
+	}()
+
+	remoteListener := &testForwardListener{
+		connections: make(chan net.Conn, 1),
+		closed:      make(chan struct{}),
+	}
+	forwarder := &Forwarder{
+		Type:       "remote",
+		LocalPort:  localPort,
+		RemotePort: 9000,
+		BindAddr:   "127.0.0.1",
+		sshClient:  &ssh.Client{},
+		conns:      make(map[net.Conn]bool),
+	}
+	if err := forwarder.startRemoteForward(func(_ *ssh.Client, _ string) (net.Listener, error) {
+		return remoteListener, nil
+	}); err != nil {
+		t.Fatalf("startRemoteForward failed: %v", err)
+	}
+
+	remotePeer, remoteConn := net.Pipe()
+	defer remotePeer.Close()
+	remoteListener.connections <- remoteConn
+
+	var localConn net.Conn
+	select {
+	case localConn = <-localConnCh:
+		defer localConn.Close()
+	case <-time.After(time.Second):
+		remotePeer.Close()
+		forwarder.Close()
+		t.Fatal("forward did not connect to the local listener")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		forwarder.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-closeDone:
+	case <-time.After(time.Second):
+		t.Fatal("Close blocked on an idle forwarded connection")
+	}
+
+	forwarder.mu.RLock()
+	remaining := len(forwarder.conns)
+	forwarder.mu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("tracked connections = %d, want 0", remaining)
+	}
+
+	if _, err := localConn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("local side remained open after Close")
+	}
+	if _, err := remotePeer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("remote side remained open after Close")
+	}
+}
+
+type testForwardListener struct {
+	connections chan net.Conn
+	closed      chan struct{}
+	once        sync.Once
+}
+
+func (l *testForwardListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.connections:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *testForwardListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *testForwardListener) Addr() net.Addr {
+	return testForwardAddr("remote")
+}
+
+type testForwardAddr string
+
+func (a testForwardAddr) Network() string { return "test" }
+func (a testForwardAddr) String() string  { return string(a) }
 
 func newStubForwarder(id string) *Forwarder {
 	return &Forwarder{ID: id, Type: "local", conns: make(map[net.Conn]bool)}

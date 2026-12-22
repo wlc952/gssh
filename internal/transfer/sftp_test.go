@@ -2,9 +2,14 @@ package transfer
 
 import (
 	"bytes"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/pkg/sftp"
 )
 
 func TestVerifyRemotePrefix(t *testing.T) {
@@ -27,6 +32,31 @@ func TestVerifyRemotePrefix(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("verifyRemotePrefix = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFileContentsEqual(t *testing.T) {
+	tests := []struct {
+		name   string
+		local  string
+		remote string
+		want   bool
+	}{
+		{name: "identical contents", local: "same contents", remote: "same contents", want: true},
+		{name: "same length but changed contents", local: "new data", remote: "old data", want: false},
+		{name: "different lengths", local: "short", remote: "longer", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := fileContentsEqual(bytes.NewBufferString(tt.local), bytes.NewBufferString(tt.remote))
+			if err != nil {
+				t.Fatalf("fileContentsEqual returned error: %v", err)
+			}
+			if got != tt.want {
+				t.Fatalf("fileContentsEqual = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -58,6 +88,37 @@ func TestVerifyRemotePrefixWithExistingDownload(t *testing.T) {
 	}
 	if equal {
 		t.Fatal("stale local file must not be treated as resumable prefix")
+	}
+}
+
+func TestSFTPSessionClosesChannelOnCancellation(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	server, err := sftp.NewServer(serverConn)
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- server.Serve() }()
+
+	client, err := sftp.NewClientPipe(clientConn, clientConn)
+	if err != nil {
+		clientConn.Close()
+		<-serverDone
+		t.Fatalf("NewClientPipe failed: %v", err)
+	}
+	sess := &sftpSession{client: client}
+	cancel := make(chan struct{})
+	cleanup := sess.closeOnCancel(cancel)
+	close(cancel)
+	cleanup()
+
+	select {
+	case err := <-serverDone:
+		if err != nil {
+			t.Fatalf("SFTP server returned error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("SFTP channel stayed open after cancellation")
 	}
 }
 
@@ -143,6 +204,36 @@ func TestSafeRootOpenFileCreatesRegularFile(t *testing.T) {
 		t.Fatalf("openFile failed: %v", err)
 	}
 	defer f.Close()
+}
+
+func TestSafeRootOpenFileRead(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "nested"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nested", "data.txt"), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := openSafeRoot(dir)
+	if err != nil {
+		t.Fatalf("openSafeRoot failed: %v", err)
+	}
+	defer root.Close()
+
+	file, err := root.openFileRead(filepath.Join("nested", "data.txt"))
+	if err != nil {
+		t.Fatalf("openFileRead failed: %v", err)
+	}
+	defer file.Close()
+
+	data, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatalf("failed to read file: %v", err)
+	}
+	if string(data) != "content" {
+		t.Fatalf("file content = %q, want %q", data, "content")
+	}
 }
 
 func TestResolveDownloadFileTarget(t *testing.T) {

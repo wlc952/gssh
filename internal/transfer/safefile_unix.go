@@ -103,6 +103,33 @@ func (r *safeRoot) openFileResume(relPath string, perm os.FileMode) (*os.File, e
 	return f, nil
 }
 
+func (r *safeRoot) openFileRead(relPath string) (*os.File, error) {
+	cleanRel, err := cleanRelPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if cleanRel == "" {
+		return nil, fmt.Errorf("invalid destination relative path: %s", relPath)
+	}
+	parentFD, err := r.openDir(filepath.Dir(cleanRel))
+	if err != nil {
+		return nil, err
+	}
+	if parentFD != r.fd {
+		defer unix.Close(parentFD)
+	}
+	fd, err := unix.Openat(parentFD, filepath.Base(cleanRel), unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open destination file safely: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), cleanRel)
+	if f == nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("failed to wrap destination file descriptor")
+	}
+	return f, nil
+}
+
 // ensureDir creates relPath (and any missing parents) under the root,
 // refusing to follow symlinks.
 func (r *safeRoot) ensureDir(relPath string, mode os.FileMode) error {

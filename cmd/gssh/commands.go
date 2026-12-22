@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"gssh/internal/protocol"
 	"gssh/internal/socketpath"
 	sshconfig "gssh/internal/ssh"
@@ -50,68 +51,6 @@ func handleStart() error {
 	return nil
 }
 
-func handleConnect(args []string) error {
-	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-
-	port := fs.Int("p", 22, "Port")
-	keyPath := fs.String("i", "", "SSH key path")
-	password := fs.String("pswd", "", "SSH password (prefer key auth when possible)")
-	passwordStdin := fs.Bool("password-stdin", false, "Read SSH password from stdin (avoids exposing it in process arguments)")
-	name := fs.String("n", "", "Session name")
-	connectTimeout := fs.Int("connect-timeout", 10, "SSH connection/authentication timeout in seconds (0 uses default)")
-
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	resolvedPassword, err := passwordFromFlags(*password, *passwordStdin)
-	if err != nil {
-		return err
-	}
-	if err := validatePort(*port); err != nil {
-		return err
-	}
-	if err := validateTimeout(*connectTimeout); err != nil {
-		return err
-	}
-
-	if fs.NArg() != 1 {
-		return fmt.Errorf("destination required: gssh connect [flags] user@host")
-	}
-
-	user, host, err := parseDestination(fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	var proxyJump string
-	host, user, *port, *keyPath, proxyJump = applySSHConfig(host, user, *port, *keyPath,
-		strings.Contains(fs.Arg(0), "@"), flagWasSet(fs, "p"), flagWasSet(fs, "i"))
-
-	params := protocol.ConnectParams{
-		Name:      *name,
-		User:      user,
-		Host:      host,
-		Port:      *port,
-		Password:  resolvedPassword,
-		KeyPath:   *keyPath,
-		ProxyJump: proxyJump,
-		Timeout:   *connectTimeout,
-	}
-
-	result, err := sendRequestWithTimeout(protocol.MsgConnect, params, connectRPCDeadline(*connectTimeout))
-	if err != nil {
-		return err
-	}
-
-	var info protocol.SessionInfo
-	if err := json.Unmarshal(result, &info); err != nil {
-		return fmt.Errorf("failed to parse result: %w", err)
-	}
-
-	fmt.Printf("Connected: %s@%s (name: %s, type: %s)\n", info.User, info.Host, info.Name, info.Type)
-	return nil
-}
-
 func flagWasSet(fs *flag.FlagSet, name string) bool {
 	found := false
 	fs.Visit(func(f *flag.Flag) {
@@ -143,8 +82,7 @@ func applySSHConfig(host, user string, port int, key string, userSet, portSet, k
 }
 
 func handleLocal(args []string) error {
-	fs := flag.NewFlagSet("local", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("local")
 
 	name := fs.String("n", "", "Session name")
 	if err := fs.Parse(args); err != nil {
@@ -168,20 +106,19 @@ func handleLocal(args []string) error {
 }
 
 func handleUse(args []string) error {
-	fs := flag.NewFlagSet("use", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	password := fs.String("pswd", "", "Password (for reconnecting offline session)")
+	fs := newFlags("use")
+	args = flagsFirst(args)
 	passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin (avoids exposing it in process arguments)")
 	keyPath := fs.String("i", "", "SSH key path (for reconnecting offline session)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	resolvedPassword, err := passwordFromFlags(*password, *passwordStdin)
+	resolvedPassword, err := readPassword(*passwordStdin)
 	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if fs.NArg() != 1 {
 		return fmt.Errorf("session name required")
 	}
 
@@ -198,15 +135,9 @@ func handleUse(args []string) error {
 	return nil
 }
 
-// passwordFromFlags resolves the explicit password options used by connect/use.
-// Reading from stdin keeps credentials out of shell history and process listings;
-// only the trailing line ending is removed so passwords may contain spaces.
-func passwordFromFlags(password string, fromStdin bool) (string, error) {
-	if fromStdin && password != "" {
-		return "", fmt.Errorf("--pswd and --password-stdin cannot be used together")
-	}
+func readPassword(fromStdin bool) (string, error) {
 	if !fromStdin {
-		return password, nil
+		return "", nil
 	}
 	b, err := io.ReadAll(os.Stdin)
 	if err != nil {
@@ -216,8 +147,7 @@ func passwordFromFlags(password string, fromStdin bool) (string, error) {
 }
 
 func handleKill(args []string) error {
-	fs := flag.NewFlagSet("kill", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("kill")
 	name := fs.String("n", "", "Session name")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -238,234 +168,35 @@ func handleKill(args []string) error {
 	return nil
 }
 
-func handleCancel(args []string) error {
-	if len(args) != 1 || args[0] == "" {
-		return fmt.Errorf("task id required: gssh cancel <task_id>")
-	}
-	_, err := sendRequest(protocol.MsgCancel, protocol.CancelParams{TaskID: args[0]})
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Cancellation requested: %s\n", args[0])
-	return nil
-}
-
-func handleTasks(args []string) error {
-	fs := flag.NewFlagSet("tasks", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	jsonOut := fs.Bool("json", false, "Print result as JSON")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		return fmt.Errorf("tasks takes no positional arguments")
-	}
-	result, err := sendRequest(protocol.MsgTaskList, nil)
-	if err != nil {
-		return err
-	}
-	var tasks []protocol.TaskInfo
-	if err := json.Unmarshal(result, &tasks); err != nil {
-		return fmt.Errorf("failed to parse tasks: %w", err)
-	}
-	if *jsonOut {
-		b, _ := json.Marshal(tasks)
-		fmt.Println(string(b))
-		return nil
-	}
-	for _, task := range tasks {
-		fmt.Printf("%-24s %s\n", task.TaskID, task.Status)
-	}
-	return nil
-}
-
-// printExecResult writes an exec result, either as a single JSON object
-// (default, agent-friendly) or as raw streams (--raw), and exits with the
-// command's exit code when non-zero.
-func printExecResult(result []byte, rawOut bool) error {
-	var execResult protocol.ExecResult
-	if err := json.Unmarshal(result, &execResult); err != nil {
-		return fmt.Errorf("failed to parse result: %w", err)
-	}
-
-	if rawOut {
-		fmt.Print(execResult.Stdout)
-		if execResult.Stderr != "" {
-			fmt.Fprintf(os.Stderr, "%s", execResult.Stderr)
-		}
-	} else {
-		data, err := json.Marshal(execResult)
-		if err != nil {
-			return fmt.Errorf("failed to encode result: %w", err)
-		}
-		fmt.Println(string(data))
-	}
-
-	if execResult.ExitCode != 0 {
-		os.Exit(execResult.ExitCode)
-	}
-	return nil
-}
-
-func handleExec(args []string) error {
-	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-
-	name := fs.String("n", "", "Session name")
-	timeout := fs.Int("t", 0, "Timeout in seconds")
-	cwd := fs.String("cwd", "", "Working directory for the command")
-	stdin := fs.Bool("stdin", false, "Pass stdin to command")
-	stdinFile := fs.String("stdin-file", "", "Read command stdin from file")
-	taskID := fs.String("task-id", "", "Task ID for cancellation/correlation")
-	useSudo := fs.Bool("sudo", false, "Run with sudo")
-	sudoPassword := fs.String("pswd", "", "Sudo password")
-	sudoUser := fs.String("sudo-user", "", "Run as specified user")
-	sudoLogin := fs.Bool("sudo-login", false, "Login shell (-i)")
-	stream := fs.Bool("stream", false, "Stream output in real-time")
-	rawOut := fs.Bool("raw", false, "Print raw stdout/stderr instead of JSON")
-	var env envFlags
-	fs.Var(&env, "e", "Set environment variable (KEY=VALUE); repeatable")
-	fs.Var(&env, "env", "Set environment variable (KEY=VALUE); repeatable")
-	_ = fs.Bool("json", false, "(deprecated) JSON is the default; kept for compatibility")
-
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if err := validateTimeout(*timeout); err != nil {
-		return err
-	}
-	if fs.NArg() < 1 {
-		return fmt.Errorf("command required")
-	}
-	command := withEnv(joinCommandArgs(fs.Args()), env)
-	input, err := readCommandStdin(*stdin, *stdinFile)
-	if err != nil {
-		return err
-	}
-
-	sudoOpts := protocol.SudoOptions{
-		Enabled:  *useSudo,
-		Password: *sudoPassword,
-		User:     *sudoUser,
-		Login:    *sudoLogin,
-	}
-
-	params := protocol.ExecParams{
-		TaskID:  taskOrNew(*taskID),
-		Name:    *name,
-		Command: command,
-		Cwd:     *cwd,
-		Timeout: *timeout,
-		Sudo:    sudoOpts,
-		Stdin:   input,
-	}
-
-	if *stream {
-		if len(input) > 0 {
-			return fmt.Errorf("--stdin/--stdin-file are not supported with --stream")
-		}
-		fmt.Fprintf(os.Stderr, "Task ID: %s\n", params.TaskID)
-		return sendStreamRequest(protocol.MsgExecStream, params, *timeout)
-	}
-
-	result, err := sendRequestWithCmdTimeout(protocol.MsgExec, params, *timeout)
-	if err != nil {
-		return err
-	}
-
-	return printExecResult(result, *rawOut)
-}
-
-func handleRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-
-	timeout := fs.Int("t", 0, "Timeout in seconds")
-	cwd := fs.String("cwd", "", "Working directory for the command")
-	stdin := fs.Bool("stdin", false, "Pass stdin to command")
-	stdinFile := fs.String("stdin-file", "", "Read command stdin from file")
-	taskID := fs.String("task-id", "", "Task ID for cancellation/correlation")
-	useSudo := fs.Bool("sudo", false, "Run with sudo")
-	sudoPassword := fs.String("pswd", "", "Sudo password")
-	sudoUser := fs.String("sudo-user", "", "Run as specified user")
-	sudoLogin := fs.Bool("sudo-login", false, "Login shell (-i)")
-	stream := fs.Bool("stream", false, "Stream output in real-time")
-	rawOut := fs.Bool("raw", false, "Print raw stdout/stderr instead of JSON")
-	var env envFlags
-	fs.Var(&env, "e", "Set environment variable (KEY=VALUE); repeatable")
-	fs.Var(&env, "env", "Set environment variable (KEY=VALUE); repeatable")
-	_ = fs.Bool("json", false, "(deprecated) JSON is the default; kept for compatibility")
-
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if err := validateTimeout(*timeout); err != nil {
-		return err
-	}
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("command required")
-	}
-	command := withEnv(joinCommandArgs(fs.Args()), env)
-	input, err := readCommandStdin(*stdin, *stdinFile)
-	if err != nil {
-		return err
-	}
-
-	sudoOpts := protocol.SudoOptions{
-		Enabled:  *useSudo,
-		Password: *sudoPassword,
-		User:     *sudoUser,
-		Login:    *sudoLogin,
-	}
-
-	params := protocol.LocalExecParams{
-		TaskID:  taskOrNew(*taskID),
-		Command: command,
-		Cwd:     *cwd,
-		Timeout: *timeout,
-		Sudo:    sudoOpts,
-		Stdin:   input,
-	}
-
-	if *stream {
-		if len(input) > 0 {
-			return fmt.Errorf("--stdin/--stdin-file are not supported with --stream")
-		}
-		fmt.Fprintf(os.Stderr, "Task ID: %s\n", params.TaskID)
-		return sendStreamRequest(protocol.MsgLocalExecStream, params, *timeout)
-	}
-
-	result, err := sendRequestWithCmdTimeout(protocol.MsgLocalExec, params, *timeout)
-	if err != nil {
-		return err
-	}
-
-	return printExecResult(result, *rawOut)
-}
-
 func readCommandStdin(useStdin bool, path string) ([]byte, error) {
 	if useStdin && path != "" {
 		return nil, fmt.Errorf("--stdin and --stdin-file cannot be used together")
 	}
+	if !useStdin && path == "" {
+		return nil, nil
+	}
+	source := os.Stdin
 	if path != "" {
-		b, err := os.ReadFile(path)
+		f, err := os.Open(path)
 		if err != nil {
 			return nil, fmt.Errorf("read stdin file: %w", err)
 		}
-		return b, nil
+		defer f.Close()
+		source = f
 	}
-	if useStdin {
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return nil, fmt.Errorf("read stdin: %w", err)
-		}
-		return b, nil
+	// The RPC frame also needs room for the base64 expansion and command.
+	const maxInput = 2 << 20
+	data, err := io.ReadAll(io.LimitReader(source, maxInput+1))
+	if err != nil {
+		return nil, fmt.Errorf("read stdin: %w", err)
 	}
-	return nil, nil
+	if len(data) > maxInput {
+		return nil, fmt.Errorf("command input exceeds 2 MiB, transfer a file with gssh scp")
+	}
+	return data, nil
 }
 
-func newTaskID() string { return fmt.Sprintf("task-%d", time.Now().UnixNano()) }
+func newTaskID() string { return "task-" + uuid.NewString() }
 
 func taskOrNew(id string) string {
 	if id != "" {
@@ -500,8 +231,7 @@ func shellQuote(arg string) string {
 }
 
 func handleList(args []string) error {
-	fs := flag.NewFlagSet("list", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("list")
 	jsonOut := fs.Bool("json", false, "Print result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -540,8 +270,7 @@ func handleList(args []string) error {
 }
 
 func handleForward(args []string) error {
-	fs := flag.NewFlagSet("forward", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("forward")
 
 	name := fs.String("n", "", "Session name")
 	localSpec := fs.String("L", "", "Local forward: localPort:remotePort (like ssh -L)")
@@ -627,8 +356,7 @@ func handleForward(args []string) error {
 }
 
 func handleForwards(args []string) error {
-	fs := flag.NewFlagSet("forwards", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("forwards")
 	jsonOut := fs.Bool("json", false, "Print result as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -688,13 +416,18 @@ func handleForwardClose(args []string) error {
 }
 
 func handleSCP(args []string) error {
-	fs := flag.NewFlagSet("scp", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs := newFlags("scp")
+	timeout := fs.Int("t", 0, "Transfer timeout in seconds")
+	fs.IntVar(timeout, "timeout", 0, "Transfer timeout in seconds")
+	taskID := fs.String("task-id", "", "Task ID for cancellation")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := validateTimeout(*timeout); err != nil {
+		return err
+	}
 
-	if fs.NArg() < 2 {
+	if fs.NArg() != 2 {
 		return fmt.Errorf("source and destination required: gssh scp <src> <dst> (one side session:path)")
 	}
 
@@ -711,14 +444,18 @@ func handleSCP(args []string) error {
 	}
 
 	params := protocol.SCPParams{
+		TaskID:   taskOrNew(*taskID),
 		Name:     dstSess,
 		Source:   fs.Arg(0),
 		Dest:     dstPath,
 		IsUpload: true,
+		Timeout:  *timeout,
 	}
 	if srcRemote {
 		// Download: session:path -> local
 		params = protocol.SCPParams{
+			TaskID:   params.TaskID,
+			Timeout:  *timeout,
 			Name:     srcSess,
 			Source:   srcPath,
 			Dest:     fs.Arg(1),
@@ -726,7 +463,8 @@ func handleSCP(args []string) error {
 		}
 	}
 
-	result, err := sendRequest(protocol.MsgSCP, params)
+	fmt.Fprintf(os.Stderr, "Task ID: %s\n", params.TaskID)
+	result, err := sendRequestWithTimeout(protocol.MsgSCP, params, transferRPCDeadline(*timeout))
 	if err != nil {
 		return err
 	}
@@ -740,68 +478,6 @@ func handleSCP(args []string) error {
 		fmt.Printf("Success: %s\n", transferResult.Message)
 	} else {
 		return fmt.Errorf("failed: %s", transferResult.Message)
-	}
-
-	return nil
-}
-
-func handleSFTP(args []string) error {
-	fs := flag.NewFlagSet("sftp", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-
-	name := fs.String("n", "", "Session name")
-
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	if fs.NArg() < 1 {
-		return fmt.Errorf("SFTP command required: gssh sftp [-n session] ls|mkdir|rm <path>")
-	}
-
-	command := fs.Arg(0)
-	path := fs.Arg(1)
-	if path == "" {
-		if command == "ls" {
-			path = "."
-		} else {
-			return fmt.Errorf("path required: gssh sftp [-n session] %s <path>", command)
-		}
-	}
-
-	switch command {
-	case "ls":
-		params := protocol.SFTPParams{Name: *name, Command: "ls", Path: path}
-		result, err := sendRequest(protocol.MsgSFTPLs, params)
-		if err != nil {
-			return err
-		}
-		var files []string
-		if err := json.Unmarshal(result, &files); err != nil {
-			return fmt.Errorf("failed to parse result: %w", err)
-		}
-		for _, f := range files {
-			fmt.Println(f)
-		}
-
-	case "mkdir":
-		params := protocol.SFTPParams{Name: *name, Command: "mkdir", Path: path}
-		_, err := sendRequest(protocol.MsgSFTPMkdir, params)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("Directory created: %s\n", path)
-
-	case "rm":
-		params := protocol.SFTPParams{Name: *name, Command: "rm", Path: path}
-		_, err := sendRequest(protocol.MsgSFTPRm, params)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("File removed: %s\n", path)
-
-	default:
-		return fmt.Errorf("unknown SFTP command: %s (want ls, mkdir, or rm)", command)
 	}
 
 	return nil
@@ -821,6 +497,6 @@ func handleStop() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Daemon stopping")
+	fmt.Println("Daemon stopped")
 	return nil
 }

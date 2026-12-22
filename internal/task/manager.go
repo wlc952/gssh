@@ -1,0 +1,326 @@
+// Package task owns command lifetimes. Only metadata and output are durable.
+// There is deliberately no persisted command that could be replayed.
+package task
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"gssh/internal/exec"
+	"gssh/internal/protocol"
+	"gssh/internal/session"
+)
+
+type Manager struct {
+	mu       sync.Mutex
+	dir      string
+	jobs     map[string]*Job
+	closed   bool
+	wg       sync.WaitGroup
+	onFinish func(protocol.TaskInfo)
+}
+
+type Job struct {
+	mu        sync.Mutex
+	info      protocol.TaskInfo
+	output    outputLog
+	cancel    context.CancelFunc
+	done      chan struct{}
+	changed   chan struct{}
+	forgotten bool
+}
+
+func jobPath(dir, id string) string {
+	// Case-sensitive even on case-insensitive filesystems.
+	return filepath.Join(dir, hex.EncodeToString([]byte(id)))
+}
+
+func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	m := &Manager{dir: dir, jobs: make(map[string]*Job), onFinish: onFinish}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		root := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(filepath.Join(root, "task.json"))
+		if os.IsNotExist(err) {
+			continue
+		} // interrupted reservation, never reuse
+		if err != nil {
+			return nil, err
+		}
+		var info protocol.TaskInfo
+		if err := json.Unmarshal(data, &info); err != nil || !protocol.ValidID(info.TaskID) || jobPath(dir, info.TaskID) != root {
+			log.Printf("skipping invalid task metadata %q", root)
+			continue
+		}
+		j := &Job{info: info, output: outputLog{dir: root}, done: make(chan struct{})}
+		if info.Status == protocol.Running {
+			if err := j.output.recover(&j.info); err != nil {
+				j.info.LogError = err.Error()
+			}
+			j.finish(exec.Outcome{Uncertain: true, Err: errors.New("daemon restarted without a recorded exit status")})
+		} else {
+			close(j.done)
+		}
+		m.jobs[info.TaskID] = j
+	}
+	return m, nil
+}
+
+// save replaces metadata atomically. Persist a reservation before dispatch,
+// and persist a final outcome before waking waiters.
+func (j *Job) save() error {
+	b, err := json.Marshal(j.info)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(j.output.dir, ".task-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(b); err == nil {
+		err = tmp.Sync()
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), filepath.Join(j.output.dir, "task.json"))
+}
+
+func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, error) {
+	if !protocol.ValidID(p.TaskID) || p.Command == "" || p.Timeout < 0 || p.Timeout > protocol.MaxSeconds ||
+		p.Detach && p.Stream || (target == nil) != p.Local || p.Offset != nil {
+		return nil, protocol.Errorf(protocol.InvalidParams, "invalid task, command, execution mode or timeout")
+	}
+	if err := p.OutputOptions.Validate(); err != nil {
+		return nil, err
+	}
+	kind, name := "local", ""
+	if target != nil {
+		kind, name = target.GetType(), target.GetName()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errors.New("daemon stopping")
+	}
+	if _, exists := m.jobs[p.TaskID]; exists {
+		return nil, protocol.Errorf(protocol.DuplicateTask, "task %q already exists, inspect it before submitting again", p.TaskID)
+	}
+	dir := jobPath(m.dir, p.TaskID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		if os.IsExist(err) {
+			return nil, protocol.Errorf(protocol.DuplicateTask, "task %q already exists, inspect it before submitting again", p.TaskID)
+		}
+		return nil, err
+	}
+	j := &Job{
+		info:   protocol.TaskInfo{TaskID: p.TaskID, Session: name, Kind: kind, Status: protocol.Running, CreatedAt: time.Now().UTC()},
+		output: outputLog{dir: dir}, done: make(chan struct{}), changed: make(chan struct{}),
+	}
+	if err := j.save(); err != nil {
+		_ = os.Remove(dir)
+		return nil, err
+	}
+	ctx := context.Background()
+	if p.Timeout > 0 {
+		ctx, j.cancel = context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
+	} else {
+		ctx, j.cancel = context.WithCancel(ctx)
+	}
+	m.jobs[p.TaskID] = j
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer j.cancel()
+		outcome := exec.Run(ctx, target, p, j.started, j.writer(false), j.writer(true))
+		j.finish(outcome)
+		if m.onFinish != nil {
+			m.onFinish(j.Info())
+		}
+	}()
+	return j, nil
+}
+
+func (m *Manager) Get(id string) (*Job, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j, ok := m.jobs[id]; ok {
+		return j, nil
+	}
+	return nil, protocol.Errorf(protocol.TaskNotFound, "task %q not found", id)
+}
+
+func (m *Manager) List(all bool) []protocol.TaskInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	jobs := make([]protocol.TaskInfo, 0)
+	for _, j := range m.jobs {
+		info := j.Info()
+		if all || info.Status == protocol.Running {
+			jobs = append(jobs, info)
+		}
+	}
+	return jobs
+}
+
+func (m *Manager) Forget(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[id]
+	if !ok {
+		return protocol.Errorf(protocol.TaskNotFound, "task %q not found", id)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.info.Status == protocol.Running {
+		return protocol.Errorf(protocol.TaskBusy, "cannot forget a running task")
+	}
+	if err := os.RemoveAll(j.output.dir); err != nil {
+		return err
+	}
+	j.forgotten = true
+	delete(m.jobs, id)
+	return nil
+}
+
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	for _, j := range m.jobs {
+		j.Cancel()
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+}
+
+func (j *Job) Info() protocol.TaskInfo {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.info
+}
+
+func (j *Job) Cancel() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.info.Status != protocol.Running {
+		return false
+	}
+	j.cancel()
+	return true
+}
+
+func (j *Job) Done() <-chan struct{} { return j.done }
+
+// Page snapshots the cursor and notification channel under one lock so a
+// follower cannot miss a write between checking the end and going to sleep.
+func (j *Job) Page(opts protocol.OutputOptions) (protocol.Page, <-chan struct{}, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.forgotten {
+		return protocol.Page{}, nil, protocol.Errorf(protocol.TaskNotFound, "task was forgotten")
+	}
+	p, err := j.output.page(j.info, opts)
+	return p, j.changed, err
+}
+
+func (j *Job) started() {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.info.Status != protocol.Running {
+		return
+	}
+	yes := true
+	j.info.ExecutionStarted = &yes
+	if err := j.save(); err != nil {
+		log.Printf("save task start: %v", err)
+	}
+}
+
+func (j *Job) finish(r exec.Outcome) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.output.close(); err != nil {
+		j.info.LogError = err.Error()
+	}
+	now := time.Now().UTC()
+	j.info.FinishedAt = &now
+	j.info.ExitCode = r.ExitCode
+	if r.NotStarted {
+		no := false
+		j.info.ExecutionStarted = &no
+		j.info.SafeToRetry = true
+	}
+	switch {
+	case r.Uncertain:
+		j.info.Status = protocol.Unknown
+	case errors.Is(r.Err, context.DeadlineExceeded):
+		j.info.Status = protocol.TimedOut
+	case errors.Is(r.Err, context.Canceled):
+		j.info.Status = protocol.Cancelled
+	case r.ExitCode != nil && *r.ExitCode == 0:
+		j.info.Status = protocol.Succeeded
+	default:
+		j.info.Status = protocol.Failed
+	}
+	if r.Err != nil {
+		e := protocol.NewErrorPayload(r.Err, j.info.Session, j.info.TaskID)
+		e.Code = protocol.TaskFailed
+		if r.Uncertain {
+			e.Code = protocol.Uncertain
+		}
+		e.Retryable = e.Retryable && j.info.SafeToRetry
+		j.info.Error = &e
+	}
+	if err := j.save(); err != nil {
+		j.info.LogError = fmt.Sprintf("cannot persist final status: %v", err)
+		log.Print(j.info.LogError)
+	}
+	close(j.done)
+	if j.changed != nil {
+		close(j.changed)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
+
+func (j *Job) writer(stderr bool) io.Writer {
+	return writerFunc(func(p []byte) (int, error) {
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		// Drain both pipes even if disk I/O fails. Never infer command failure
+		// from a full log volume or let SSH block waiting on a closed reader.
+		if j.info.Status == protocol.Running && j.info.LogError == "" && len(p) > 0 {
+			if err := j.output.append(&j.info, stderr, p); err != nil {
+				j.info.LogError = err.Error()
+			}
+			close(j.changed)
+			j.changed = make(chan struct{})
+		}
+		return len(p), nil
+	})
+}

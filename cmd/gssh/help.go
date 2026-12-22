@@ -3,10 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+
 	"gssh/internal/socketpath"
 )
 
-// helpDocument is intentionally made up of plain data.  Keeping the schema
+// helpDocument is intentionally made up of plain data. Keeping the schema
 // stable makes `gssh help --json` useful to shell scripts and AI agents while
 // allowing the human help text to evolve independently.
 type helpDocument struct {
@@ -37,66 +38,100 @@ type helpFlag struct {
 	Description string `json:"description"`
 }
 
-func usageJSON() ([]byte, error) {
+func help() helpDocument {
 	sock := socketPath
 	if sock == "" {
 		sock = socketpath.Default()
 	}
-	doc := helpDocument{
-		Name: "gssh", Version: version,
-		Synopsis: "SSH session multiplexer for agents",
+	session := helpFlag{"-n", "string", "", "Session name"}
+	jsonOut := helpFlag{"--json", "bool", "", "JSON output"}
+	raw := helpFlag{"--raw", "bool", "", "Raw output"}
+	deadline := helpFlag{"-t", "int", "0", "Execution timeout in seconds"}
+	id := helpFlag{"--task-id", "string", "", "Unique task identifier"}
+	identity := helpFlag{"-i", "string", "", "SSH identity file"}
+	password := helpFlag{"--password-stdin", "bool", "", "Read SSH password from standard input"}
+	ssh := []helpFlag{
+		{"-p", "int", "22", "SSH port"}, identity, password,
+		{"--connect-timeout", "int", "10", "SSH handshake timeout in seconds"},
+	}
+	limits := []helpFlag{
+		{"--max-output", "size", "64K", "Combined output budget in bytes, up to 512K"},
+		{"--tail", "int", "", "Final lines per stream within the byte budget"},
+	}
+	results := append([]helpFlag{jsonOut, raw}, limits...)
+	execution := append([]helpFlag{
+		deadline, {"-e, --env", "KEY=VALUE", "", "Environment setting, repeatable"},
+		{"--cwd", "string", "", "Working directory"},
+	}, results...)
+	command := append([]helpFlag{
+		id, {"--detach", "bool", "", "Submit a background task"},
+		{"--stream", "bool", "", "Stream raw output while attached"},
+		{"--stdin", "bool", "", "Pass standard input to the command"},
+		{"--stdin-file", "string", "", "Read command input from a file"},
+	}, execution...)
+	named := append([]helpFlag{session}, command...)
+	batch := append([]helpFlag{
+		{"-f", "string", "", "Host inventory file"}, {"--parallel", "int", "4", "Maximum concurrent hosts"},
+	}, ssh...)
+	return helpDocument{
+		Name: "gssh", Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
-			"streaming_exec":  true,
-			"batch_exec":      true,
-			"sftp_resume":     true,
-			"proxy_jump":      true,
-			"interactive_tty": false,
+			"streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
+			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
+			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
+			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": false,
 		},
 		Globals: []helpFlag{
-			{Name: "-S, --socket", Type: "string", Default: sock, Description: "Unix socket path for the daemon"},
-			{Name: "-v, --version", Type: "bool", Description: "Print version"},
-			{Name: "-h, --help", Type: "bool", Description: "Print human-readable help"},
+			{"-S, --socket", "string", sock, "Unix socket path for the daemon"},
+			{"-v, --version", "bool", "", "Print version"},
+			{"-h, --help", "bool", "", "Print help"},
 		},
 		Commands: []helpCommand{
-			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: connectHelpFlags()},
-			{Name: "local", Usage: "gssh local [-n name]", Description: "Create a local session", Flags: []helpFlag{{Name: "-n, --name", Type: "string", Description: "Session name"}}},
-			{Name: "use", Usage: "gssh use <name> [flags]", Description: "Switch to or reconnect a session", Flags: []helpFlag{{Name: "-n, --name", Type: "string", Description: "Session name"}, {Name: "--pswd", Type: "string", Description: "SSH password"}, {Name: "--password-stdin", Type: "bool", Description: "Read SSH password from stdin"}, {Name: "-i, --identity", Type: "string", Description: "SSH private key path"}}},
-			{Name: "exec", Usage: "gssh exec [flags] command", Description: "Execute a command in the current session", Flags: execHelpFlags()},
-			{Name: "run", Usage: "gssh run [flags] command", Description: "Execute a one-off local command", Flags: execHelpFlags()},
-			{Name: "batch", Usage: "gssh batch -f hosts [flags] command", Description: "Execute a command on hosts concurrently", Flags: []helpFlag{{Name: "-f, --hosts-file", Type: "string", Description: "Host inventory file"}, {Name: "--parallel", Type: "int", Default: "4", Description: "Maximum concurrent hosts"}, {Name: "-t, --timeout", Type: "int", Description: "Command timeout in seconds"}, {Name: "--json", Type: "bool", Description: "Emit JSON Lines results"}, {Name: "--raw", Type: "bool", Description: "Print raw output"}}},
-			{Name: "list", Aliases: []string{"ls", "status"}, Usage: "gssh list [--json]", Description: "List sessions and their status", Flags: []helpFlag{{Name: "--json", Type: "bool", Description: "Emit machine-readable JSON"}}},
-			{Name: "kill", Usage: "gssh kill [-n name]", Description: "Close a session", Flags: []helpFlag{{Name: "-n, --name", Type: "string", Description: "Session name"}}},
-			{Name: "tasks", Usage: "gssh tasks [--json]", Description: "List running streamed commands", Flags: []helpFlag{{Name: "--json", Type: "bool", Description: "Emit machine-readable JSON"}}},
-			{Name: "cancel", Usage: "gssh cancel <task_id>", Description: "Cancel a running streamed command"},
-			{Name: "scp", Aliases: []string{"sync"}, Usage: "gssh scp <src> <dst>", Description: "Copy files using an SSH session"},
-			{Name: "sftp", Usage: "gssh sftp [flags] operation path", Description: "Run an SFTP operation", Flags: []helpFlag{{Name: "-n, --name", Type: "string", Description: "Session name"}}},
-			{Name: "forward", Usage: "gssh forward [flags]", Description: "Create a local or remote port forward", Flags: []helpFlag{{Name: "-n, --name", Type: "string", Description: "Session name"}, {Name: "-L", Type: "string", Description: "Local forward localPort:remotePort"}, {Name: "-R", Type: "string", Description: "Remote forward remotePort:localPort"}, {Name: "--bind", Type: "string", Default: "127.0.0.1", Description: "Bind address"}, {Name: "--public", Type: "bool", Description: "Allow public bind address"}}},
-			{Name: "forwards", Usage: "gssh forwards [--json]", Description: "List active port forwards", Flags: []helpFlag{{Name: "--json", Type: "bool", Description: "Emit machine-readable JSON"}}},
-			{Name: "forward-close", Usage: "gssh forward-close <id>", Description: "Close a port forward"},
-			{Name: "start", Usage: "gssh start", Description: "Start the daemon"},
-			{Name: "stop", Usage: "gssh stop", Description: "Stop the daemon"},
+			{Name: "exec", Usage: "gssh exec [-n session] [flags] command", Description: "Execute in a session", Flags: named},
+			{Name: "run", Usage: "gssh run [flags] command", Description: "Execute locally", Flags: command},
+			{Name: "ssh-style", Usage: "gssh user@host|alias [flags] [command]", Description: "Connect and optionally execute", Flags: append(named, ssh...)},
+			{Name: "tasks", Usage: "gssh tasks [--all] [--limit N]", Description: "List active jobs or recent history", Flags: []helpFlag{
+				jsonOut, {"--all", "bool", "", "Include finished commands"}, {"--limit", "int", "0", "Maximum entries, newest first"},
+			}},
+			{Name: "task", Usage: "gssh task ID", Description: "Inspect task status", Flags: []helpFlag{jsonOut}},
+			{Name: "logs", Usage: "gssh logs ID [flags]", Description: "Read task output", Flags: append([]helpFlag{
+				{"--offset", "int", "", "Start at this absolute byte offset"}, {"--follow", "bool", "", "Follow raw logs to completion"},
+			}, results...)},
+			{Name: "wait", Usage: "gssh wait ID [flags]", Description: "Wait for the exit status", Flags: append([]helpFlag{
+				{"-t, --timeout", "int", "0", "Wait deadline in seconds, leaves task running"},
+			}, results...)},
+			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
+			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs"},
+			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
+			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},
+			{Name: "local", Usage: "gssh local [-n name]", Description: "Create a local session", Flags: []helpFlag{session}},
+			{Name: "use", Usage: "gssh use [flags] name", Description: "Select or reconnect a session", Flags: []helpFlag{identity, password}},
+			{Name: "list", Aliases: []string{"ls", "status"}, Usage: "gssh list [--json]", Description: "List sessions", Flags: []helpFlag{jsonOut}},
+			{Name: "kill", Usage: "gssh kill name", Description: "Close a session", Flags: []helpFlag{session}},
+			{Name: "scp", Aliases: []string{"sync"}, Usage: "gssh scp [flags] src dst", Description: "Copy files over SFTP", Flags: []helpFlag{
+				{"-t, --timeout", "int", "0", "Transfer deadline in seconds"}, id,
+			}},
+			{Name: "forward", Usage: "gssh forward [flags]", Description: "Create a port forward", Flags: []helpFlag{
+				session, {"-L", "string", "", "Local port to remote port"}, {"-R", "string", "", "Remote port to local port"},
+				{"--bind", "string", "127.0.0.1", "Remote bind address"}, {"--public", "bool", "", "Allow public bind"},
+			}},
+			{Name: "forwards", Usage: "gssh forwards [--json]", Description: "List port forwards", Flags: []helpFlag{jsonOut}},
+			{Name: "forward-close", Usage: "gssh forward-close ID", Description: "Close a port forward"},
+			{Name: "start", Usage: "gssh start", Description: "Start daemon"},
+			{Name: "stop", Usage: "gssh stop", Description: "Stop daemon and cancel active commands"},
 			{Name: "ping", Usage: "gssh ping", Description: "Check daemon availability"},
-			{Name: "server", Usage: "gssh server", Description: "Run the daemon in the foreground"},
-			{Name: "completion", Usage: "gssh completion <bash|zsh|fish>", Description: "Generate shell completion script"},
-			{Name: "help", Usage: "gssh help [--json]", Description: "Print command help"},
-			{Name: "ssh-style", Usage: "gssh user@host [flags] [command]", Description: "Connect using SSH-style shorthand"},
+			{Name: "server", Usage: "gssh server", Description: "Run daemon in foreground"},
+			{Name: "completion", Usage: "gssh completion bash|zsh|fish", Description: "Generate shell completion"},
+			{Name: "help", Usage: "gssh help [--json]", Description: "Print command help", Flags: []helpFlag{jsonOut}},
 		},
 	}
-	return json.MarshalIndent(doc, "", "  ")
 }
 
-func connectHelpFlags() []helpFlag {
-	return []helpFlag{{Name: "-p, --port", Type: "int", Default: "22", Description: "SSH port"}, {Name: "-i, --identity", Type: "string", Description: "SSH private key path"}, {Name: "--pswd", Type: "string", Description: "SSH password"}, {Name: "--password-stdin", Type: "bool", Description: "Read SSH password from stdin"}, {Name: "-n, --name", Type: "string", Description: "Session name"}, {Name: "--connect-timeout", Type: "int", Default: "10", Description: "SSH connection timeout in seconds"}}
-}
-
-func execHelpFlags() []helpFlag {
-	return []helpFlag{{Name: "-n, --name", Type: "string", Description: "Session name"}, {Name: "-t, --timeout", Type: "int", Description: "Command timeout in seconds"}, {Name: "-e, --env", Type: "KEY=VALUE", Description: "Environment variable (repeatable)"}, {Name: "--cwd", Type: "string", Description: "Working directory"}, {Name: "--stream", Type: "bool", Description: "Stream stdout/stderr"}, {Name: "--task-id", Type: "string", Description: "Task ID for streamed cancellation"}, {Name: "--raw", Type: "bool", Description: "Print raw output"}, {Name: "--sudo", Type: "bool", Description: "Run with sudo"}, {Name: "--sudo-user", Type: "string", Description: "Sudo user"}, {Name: "--sudo-login", Type: "bool", Description: "Use sudo login shell"}, {Name: "--stdin", Type: "bool", Description: "Read command input from stdin"}, {Name: "--stdin-file", Type: "string", Description: "Read command input from file"}}
-}
+func usageJSON() ([]byte, error) { return json.MarshalIndent(help(), "", "  ") }
 
 func printJSONUsage() {
 	b, err := usageJSON()
 	if err != nil {
-		fmt.Printf(`{"error":%q}\n`, err.Error())
 		return
 	}
 	fmt.Println(string(b))
