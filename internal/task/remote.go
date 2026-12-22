@@ -175,11 +175,19 @@ func (j *Job) accept(s remote.Snapshot) {
 	yes := true
 	j.info.ExecutionStarted = &yes
 	j.info.SyncPending = false
+	if s.Truncated && !j.info.RemoteTruncated {
+		changed = true
+		j.info.RemoteTruncated = true
+	}
+	if s.IOError && j.info.LogError == "" {
+		changed = true
+		j.info.LogError = "remote output capture incomplete"
+	}
 	if !changed {
 		return
 	}
 	for i, b := range [][]byte{s.Stdout, s.Stderr} {
-		if len(b) > 0 && j.info.LogError == "" {
+		if len(b) > 0 && (j.info.LogError == "" || j.info.LogError == "remote output capture incomplete") {
 			if err := j.output.append(&j.info, i == 1, b); err != nil {
 				j.info.LogError = err.Error()
 			}

@@ -51,7 +51,7 @@ func filterPage(p *protocol.Page, o protocol.OutputOptions, limit int) error {
 		p.Stdout = p.Stdout[len(p.Stdout)-n:]
 		p.Stderr = p.Stderr[len(p.Stderr)-(limit-n):]
 	}
-	p.OutputTruncated = p.LogError != "" || int64(len(p.Stdout)+len(p.Stderr)) < p.TotalBytes
+	p.OutputTruncated = p.RemoteTruncated || p.LogError != "" || int64(len(p.Stdout)+len(p.Stderr)) < p.TotalBytes
 	return nil
 }
 

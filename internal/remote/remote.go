@@ -5,6 +5,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ import (
 )
 
 type Ref struct {
+	CapBytes                  int64
 	Token                     string
 	Host, User, KeyPath, Jump string
 	Port                      int
@@ -43,33 +45,8 @@ func (r Ref) Matches(s session.Session) bool {
 	return ok && t.User == r.User && t.Host == r.Host && t.Port == r.Port && t.ProxyJump == r.Jump
 }
 
-// The supervisor addresses its own live job by Bash job ID. No local
-// request ever sends a signal to a PID read from a remote file.
-const supervisor = `
-dir=$1
-limit=$2
-set -m
-SECONDS=0
-bash -c "$3" </dev/null >"$dir/out" 2>"$dir/err" &
-worker=$!
-printf '%s\n' "$$" >"$dir/pid.tmp" && mv "$dir/pid.tmp" "$dir/pid"
-reason=exit
-while kill -0 "$worker" 2>/dev/null; do
-    if [[ -f "$dir/cancel" ]]; then
-        reason=cancelled
-    elif (( limit > 0 && SECONDS >= limit )); then
-        reason=timed_out
-    fi
-    if [[ $reason != exit ]]; then
-        kill -KILL %1 2>/dev/null || reason=exit
-        break
-    fi
-    sleep 0.2
-done
-wait "$worker"
-rc=$?
-printf '%s %d %d\n' "$reason" "$rc" "$SECONDS" >"$dir/done.tmp" && mv "$dir/done.tmp" "$dir/done"
-`
+//go:embed supervisor.sh
+var supervisor string
 
 func (r Ref) preamble() string {
 	return `umask 077
@@ -77,15 +54,23 @@ dir="${HOME:?}/.gssh-job-"` + shellquote.Quote(r.Token) + "\n"
 }
 
 func (r Ref) launchScript(p protocol.ExecParams) string {
+	capBytes := r.CapBytes
+	if capBytes == 0 {
+		capBytes = 32 << 20
+	}
 	cmd := p.Command
 	if p.Cwd != "" {
 		cmd = "cd -- " + shellquote.Quote(p.Cwd) + " || exit $?\n" + cmd
 	}
 	return r.preamble() + `
-for tool in bash nohup setsid wc tail head mv; do command -v "$tool" >/dev/null || exit 80; done
+for tool in bash nohup setsid wc tail head cat mv mkfifo; do command -v "$tool" >/dev/null || exit 80; done
 mkdir "$dir" || exit 81
-: >"$dir/out" && : >"$dir/err" || exit 82
-nohup setsid bash -c ` + shellquote.Quote(supervisor) + ` gssh "$dir" ` + strconv.Itoa(p.Timeout) + " " + shellquote.Quote(cmd) + ` </dev/null >/dev/null 2>&1 &
+if ! ( : >"$dir/out" && : >"$dir/err" && mkfifo "$dir/out.pipe" "$dir/err.pipe" ); then
+    rm -f "$dir"/{out,err,out.pipe,err.pipe}
+    rmdir "$dir"
+    exit 82
+fi
+nohup setsid bash -c ` + shellquote.Quote(supervisor) + ` gssh "$dir" ` + strconv.Itoa(p.Timeout) + " " + shellquote.Quote(cmd) + " " + strconv.FormatInt(capBytes, 10) + ` </dev/null >/dev/null 2>&1 &
 for ((i=0;i<100;i++)); do
     if [[ -s "$dir/pid" ]]; then printf 'ready\n'; exit 0; fi
     sleep 0.05
@@ -114,7 +99,10 @@ elif ! kill -0 "$pid" 2>/dev/null; then
 fi
 out=$(wc -c <"$dir/out") || exit 86
 err=$(wc -c <"$dir/err") || exit 86
-printf 'gssh %%s %%d %%d\n' "$state" "$out" "$err"
+problem=0
+[[ ! -e "$dir/io-error" ]] || problem=1
+[[ ! -s "$dir/out.extra" && ! -s "$dir/err.extra" ]] || ((problem+=2))
+printf 'gssh %%s %%d %%d %%d\n' "$state" "$out" "$err" "$problem"
 copy() {
     local n=$(( $2 - $3 ))
     (( n > 0 )) || return 0
@@ -132,6 +120,8 @@ type Snapshot struct {
 	Seconds        int64
 	Stdout, Stderr []byte
 	More           bool
+	Truncated      bool
+	IOError        bool
 }
 
 func (r Ref) parse(data []byte) (Snapshot, error) {
@@ -142,6 +132,18 @@ func (r Ref) parse(data []byte) (Snapshot, error) {
 		return s, errors.New("missing remote task header")
 	}
 	n, err := fmt.Sscanf(string(header), "gssh %s %d %d %d %d", &s.State, &s.Code, &s.Seconds, &out, &stderr)
+	fields := strings.Fields(string(header))
+	if len(fields) != 6 && len(fields) != 7 {
+		return s, errors.New("invalid remote task header")
+	}
+	if n == 5 && err == nil && len(fields) == 7 {
+		flags, parseErr := strconv.Atoi(fields[6])
+		if parseErr != nil || flags < 0 || flags > 3 {
+			return s, errors.New("invalid remote capture flags")
+		}
+		s.IOError = flags&1 != 0
+		s.Truncated = flags&2 != 0
+	}
 	if err != nil || n != 5 || s.Code < 0 || s.Code > 255 || s.Seconds < 0 || out < r.Out || stderr < r.Err {
 		return s, errors.New("invalid remote task header")
 	}
@@ -218,7 +220,8 @@ func (r Ref) Cleanup(ctx context.Context, target session.Session) error {
 	_, res := r.request(ctx, target, r.preamble()+`
 [[ -d "$dir" ]] || exit 0
 [[ ! -L "$dir" && -s "$dir/done" ]] || exit 87
-rm -f "$dir"/{out,err,pid,done,cancel} && rmdir "$dir"
+rm -f "$dir"/{out,err,pid,cancel,out.pipe,err.pipe,out.extra,err.extra,io-error} || exit 87
+rm -f "$dir/done" && rmdir "$dir"
 `)
 	if res.Err != nil {
 		return res.Err

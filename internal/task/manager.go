@@ -20,7 +20,6 @@ import (
 	"gssh/internal/protocol"
 	"gssh/internal/remote"
 	"gssh/internal/session"
-	sshclient "gssh/internal/ssh"
 )
 
 type Manager struct {
@@ -39,6 +38,7 @@ type Manager struct {
 }
 
 type Job struct {
+	cleanup   sync.Mutex
 	remote    *remote.Ref
 	ready     chan struct{}
 	private   *privateLog
@@ -199,6 +199,7 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	if p.Persist {
 		j.info.Persist = true
 		j.remote = remote.New(target.(*session.SSHSession))
+		j.remote.CapBytes = m.limits.remoteBytes
 		j.ready = make(chan struct{})
 	}
 	if p.NoLog {
@@ -249,22 +250,8 @@ func (m *Manager) Delete(id string, localOnly bool) error {
 	if info.Status == protocol.Running {
 		return protocol.Errorf(protocol.TaskBusy, "cannot forget a running task")
 	}
-	if !localOnly && info.Persist && !info.SafeToRetry {
-		// No registry or job lock is held during the remote round trip.
-		target, err := m.sessions.Get(info.Session)
-		if err != nil {
-			r := j.remote
-			if !r.Auto {
-				return fmt.Errorf("reconnect session %q before cleanup", info.Session)
-			}
-			client, err := sshclient.Connect(r.User, r.Host, r.Port, sshclient.AuthConfig{KeyPath: r.KeyPath, ProxyJump: r.Jump})
-			if err != nil {
-				return err
-			}
-			defer client.Close()
-			target = &session.SSHSession{Host: r.Host, User: r.User, Port: r.Port, ProxyJump: r.Jump, Client: client, Status: session.StatusConnected}
-		}
-		if err := j.remote.Cleanup(context.Background(), target); err != nil {
+	if !localOnly && info.Persist {
+		if err := m.cleanRemote(j, false); err != nil {
 			return err
 		}
 	}

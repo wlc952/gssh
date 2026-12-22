@@ -78,3 +78,14 @@ func TestTargetIdentity(t *testing.T) {
 		t.Fatal("invalid reference")
 	}
 }
+
+func TestCaptureFlags(t *testing.T) {
+	var ref Ref
+	s, err := ref.parse([]byte("gssh exit 17 1 2 1 3\nabc"))
+	if err != nil || !s.Truncated || !s.IOError || s.Code != 17 || string(s.Stderr) != "c" {
+		t.Fatal(s, err)
+	}
+	if _, err := ref.parse([]byte("gssh exit 17 1 2 1 99\nabc")); err == nil {
+		t.Fatal("invalid flags accepted")
+	}
+}

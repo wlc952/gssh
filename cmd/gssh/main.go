@@ -16,7 +16,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v1.1.0"
+	version    = "v1.2.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -120,6 +120,8 @@ func runCLI(args []string) error {
 		err = handleKill(subArgs)
 	case "cancel", "task", "logs", "wait", "forget":
 		err = handleTask(cmd, subArgs)
+	case "prune":
+		err = handlePrune(subArgs)
 	case "tasks":
 		err = handleTasks(subArgs)
 	case "batch":
@@ -191,6 +193,7 @@ func printUsage() {
   gssh logs ID [--tail N | --offset N] [--max-output 64K] [--raw | --follow]
   gssh logs ID [--grep REGEX -C N] [--since 5m] [--stderr|--stdout] [--after N]
   gssh wait ID [-t seconds] [--tail N] [--max-output 64K] [--raw]
+  gssh prune [--task-id ID] [--older-than 48h] [--apply]   Preview or remove completed remote logs
   gssh cancel ID                         Request cancellation
   gssh forget ID [--local-only]          Delete finished task and logs
 

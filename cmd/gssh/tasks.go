@@ -408,6 +408,9 @@ func showPage(p protocol.Page, raw, propagate, compact bool) error {
 		if len(p.Stderr) > 0 {
 			fields["stderr"] = string(p.Stderr)
 		}
+		if p.RemoteTruncated {
+			fields["remote_truncated"] = true
+		}
 		if p.OutputTruncated {
 			fields["output_truncated"] = true
 		}
@@ -454,3 +457,35 @@ func showPage(p protocol.Page, raw, propagate, compact bool) error {
 }
 
 func printJSON(v any) error { return json.NewEncoder(os.Stdout).Encode(v) }
+
+func handlePrune(args []string) error {
+	fs := newFlags("prune")
+	var q protocol.PruneParams
+	fs.StringVar(&q.TaskID, "task-id", "", "Restrict to one completed remote task")
+	fs.DurationVar(&q.OlderThan, "older-than", 0, "Age since completion, e.g. 48h")
+	fs.BoolVar(&q.Apply, "apply", false, "Remove eligible remote files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	q.ExplicitAge = flagWasSet(fs, "older-than")
+	if fs.NArg() != 0 || q.OlderThan < 0 || flagWasSet(fs, "task-id") && !protocol.ValidID(q.TaskID) {
+		return fmt.Errorf("usage: gssh prune [--task-id ID] [--older-than 48h] [--apply]")
+	}
+	data, err := sendRequestWithTimeout(protocol.MsgPrune, q, 0)
+	if err != nil {
+		return err
+	}
+	var items []protocol.PruneItem
+	if err = json.Unmarshal(data, &items); err != nil {
+		return err
+	}
+	if err = printJSON(items); err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.Status == "failed" {
+			return exitStatus(1)
+		}
+	}
+	return nil
+}

@@ -154,7 +154,7 @@ daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消普通�
 
 ## 远端持久任务
 
-本地电脑可能断网、休眠或关机时，可以显式选择 `--persist`。它隐含后台执行，要求远端有 Bash、nohup、setsid、wc、tail、head、mv 和可写的 HOME。可在 Android 的 Termux 或 Linux 上使用。普通 `--detach` 仍由本地 daemon 托管。
+本地电脑可能断网、休眠或关机时，可以显式选择 `--persist`。它隐含后台执行，要求远端有 Bash、nohup、setsid、wc、tail、head、cat、mkfifo、mv 和可写的 HOME。可在 Android 的 Termux 或 Linux 上使用。普通 `--detach` 仍由本地 daemon 托管。
 
 ```sh
 gssh dev --persist --task-id build-105 --cwd /srv/project -t 3600 'make -j4'
@@ -167,7 +167,7 @@ gssh forget build-105
 
 - 远端 Bash 进程负责执行、计时、响应取消并原子写入退出记录。终止本地 daemon 只停止同步。远端重启、系统清理后台进程或磁盘故障仍可能导致结果未知。请保留本机的任务目录，换电脑或删除记录后无法凭 ID 找回。
 - 每次重启后，daemon 从上一次读取位置同步两个输出流。状态为 `running` 且 `sync_pending: true` 表示最近无法确认远端状态。需要密码时请重新连接原会话。取消请求也会等到恢复通信后才送达。建议使用 `wait -t` 定期检查。
-- 远端输出保存在专用的 `~/.gssh-job-<UUID>` 私有目录。**远端日志会一直增长，不受本地配额限制。** 推荐设置执行时限并及时执行 `forget`，它会在退出记录存在时清理两端。只删除本地记录可以加 `--local-only`，此后需自行管理远端文件。持久模式不支持标准输入、前台流式模式或 `--no-log`。
+- 远端输出保存在专用的 `~/.gssh-job-<UUID>` 私有目录。远端和本地的输出配额分别设置。 推荐设置执行时限并及时执行 `forget`，它会在退出记录存在时清理两端。只删除本地记录可以加 `--local-only`，此后需自行管理远端文件。持久模式不支持标准输入、前台流式模式或 `--no-log`。
 - `python3 scripts/persist_test.py host-a host-b` 在指定的测试主机启动短任务，强制退出隔离的本地 daemon，再检查恢复、取消、超时和清理。
 
 ## 工作空间
@@ -241,3 +241,9 @@ gssh logs build-42 --after 8192
 `gssh tasks --all --limit 20` 从最新任务开始列出。将最后一条的 ID 传给 `gssh tasks --all --limit 20 --before ID` 继续读取，不包含游标所在记录。游标被删除时重新查询第一页。传输和命令共享活动任务上限，传输结束后释放 ID。
 
 设置 daemon 环境变量 `GSSH_ARCHIVE_DAYS` 可调整普通任务元数据归档期限，默认 30 天。已完成、无剩余日志且无存储错误的普通命令会移动到归档目录，历史查询按需读取，仍需 `forget` 释放 ID。持久任务保留远端清理信息。
+
+## 远端日志保留和清理
+
+- 新的持久任务按 stdout、stderr 分别保留最初的 32 MiB，可在启动 daemon 前通过 `GSSH_REMOTE_LOG_MIB` 设置每条流的 MiB 上限。超出部分会持续读出并丢弃，任务的退出码仍然有效。查看 `remote_truncated` 和 `output_truncated` 判断是否缺少输出。任务自行创建的文件不受此限制。
+- `gssh prune` 默认只列出已完成至少 7 天的持久任务。`gssh prune --older-than 24h --task-id build-105` 可以限定范围。核对预览后加 `--apply` 清理远端专用目录，保留本地日志和任务 ID。`--older-than 0` 包含刚结束的任务。若有失败，逐条报告并返回非零状态。
+- daemon 每小时尝试清理已到期的新任务，默认 7 天，可通过 `GSSH_REMOTE_LOG_DAYS` 调整。自动清理只使用已连接且匹配原目标的会话，跳过旧版任务、状态未知和日志异常的任务。离线时不会自动连接清理。按任务计时，远端没有后台清理服务。主动 `forget` 可同时清理本地记录。

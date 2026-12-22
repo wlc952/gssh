@@ -14,11 +14,13 @@ import (
 )
 
 type limits struct {
-	archiveAge time.Duration
-	running    int
-	age        time.Duration
-	budget     int64
-	used       atomic.Int64
+	remoteBytes int64
+	remoteAge   time.Duration
+	archiveAge  time.Duration
+	running     int
+	age         time.Duration
+	budget      int64
+	used        atomic.Int64
 }
 
 func readLimits() (*limits, error) {
@@ -30,6 +32,8 @@ func readLimits() (*limits, error) {
 		{"GSSH_LOG_MIB", 512, 1 << 30},
 		{"GSSH_LOG_DAYS", 7, 100000},
 		{"GSSH_ARCHIVE_DAYS", 30, 100000},
+		{"GSSH_REMOTE_LOG_MIB", 32, 1 << 20},
+		{"GSSH_REMOTE_LOG_DAYS", 7, 100000},
 	}
 	for i, v := range values {
 		if s := os.Getenv(v.name); s != "" {
@@ -40,7 +44,7 @@ func readLimits() (*limits, error) {
 			values[i].value = n
 		}
 	}
-	return &limits{archiveAge: time.Duration(values[3].value) * 24 * time.Hour, running: int(values[0].value), budget: values[1].value << 20, age: time.Duration(values[2].value) * 24 * time.Hour}, nil
+	return &limits{remoteBytes: values[4].value << 20, remoteAge: time.Duration(values[5].value) * 24 * time.Hour, archiveAge: time.Duration(values[3].value) * 24 * time.Hour, running: int(values[0].value), budget: values[1].value << 20, age: time.Duration(values[2].value) * 24 * time.Hour}, nil
 }
 
 func (l *limits) reserve(n int64) bool {
@@ -88,6 +92,7 @@ func (m *Manager) maintain() {
 			m.mu.Lock()
 			m.prune(now)
 			m.mu.Unlock()
+			_, _ = m.PruneRemote(protocol.PruneParams{Apply: true}, true)
 		}
 	}
 }

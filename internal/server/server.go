@@ -367,6 +367,16 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 			return nil, protocol.Errorf(protocol.TaskBusy, "task has already finished")
 		}
 		return result(map[string]string{"task_id": params.TaskID, "status": "cancelling"})
+	case protocol.MsgPrune:
+		var q protocol.PruneParams
+		if err := json.Unmarshal(msg.Payload, &q); err != nil {
+			return nil, err
+		}
+		items, err := s.jobs.PruneRemote(q, false)
+		if err != nil {
+			return nil, err
+		}
+		return result(items)
 	case protocol.MsgTaskList:
 		return s.listTasks(msg.Payload)
 	case protocol.MsgTask, protocol.MsgForget:

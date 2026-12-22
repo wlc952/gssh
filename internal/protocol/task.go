@@ -99,6 +99,8 @@ type ListTasks struct {
 // ExecutionStarted is tri-state. A missing SSH acknowledgement must not
 // be mistaken for confirmation that the command never ran.
 type TaskInfo struct {
+	RemoteTruncated  bool          `json:"remote_truncated,omitempty"`
+	RemoteCleaned    bool          `json:"remote_cleaned,omitempty"`
 	Persist          bool          `json:"persist,omitempty"`
 	SyncPending      bool          `json:"sync_pending,omitempty"`
 	DurationMS       int64         `json:"duration_ms"`
@@ -140,4 +142,18 @@ type ExecResult struct {
 
 func (p Page) Text() ExecResult {
 	return ExecResult{p.PageInfo, string(p.Stdout), string(p.Stderr)}
+}
+
+type PruneParams struct {
+	TaskID      string        `json:"task_id,omitempty"`
+	Apply       bool          `json:"apply"`
+	OlderThan   time.Duration `json:"older_than_ns,omitempty"`
+	ExplicitAge bool          `json:"explicit_age,omitempty"`
+}
+
+type PruneItem struct {
+	TaskID  string `json:"task_id"`
+	Session string `json:"session"`
+	Status  string `json:"status"`
+	Error   string `json:"error,omitempty"`
 }

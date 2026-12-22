@@ -77,3 +77,7 @@ The log length word now reserves bit 30 for a following eight-byte Unix millisec
 ## Task index
 
 Commands and active transfers share an ID registry, a bounded active set and a chronological index. An exclusive ID cursor uses binary search. Finished commands without remaining output can move to a cold metadata file. Startup indexes its filename, loading the record on demand. An archived ID remains unavailable until explicitly forgotten. Transfers leave the registry as soon as their RPC finishes.
+
+## Remote retention
+
+Persistent workers write to two private named pipes. Each reader saves a bounded prefix, captures a one-byte overflow marker and drains remaining bytes. The supervisor waits for capture completion before atomically publishing the command result. The daemon records the truncation flag independently of the exit status. Expiry uses only the registry of successfully synchronized terminal jobs with matching connected sessions. Explicit pruning is a preview unless requested with `--apply`.

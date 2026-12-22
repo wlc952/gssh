@@ -81,7 +81,7 @@ func help() helpDocument {
 			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
-			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": true,
+			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_log_limits": true, "remote_prune": true, "remote_process_recovery": true,
 		},
 		Globals: []helpFlag{
 			{"-S, --socket", "string", sock, "Unix socket path for the daemon"},
@@ -104,6 +104,7 @@ func help() helpDocument {
 			{Name: "wait", Usage: "gssh wait ID [flags]", Description: "Wait for the exit status", Flags: append([]helpFlag{
 				compact, {"-t, --timeout", "int", "0", "Wait deadline in seconds, leaves task running"},
 			}, results...)},
+			{Name: "prune", Usage: "gssh prune [--task-id ID] [--older-than 48h] [--apply]", Description: "Preview or remove completed persistent job files", Flags: []helpFlag{id, {"--older-than", "duration", "", "Age since completion"}, {"--apply", "bool", "", "Remove remote files"}}},
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
 			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs", Flags: []helpFlag{{"--local-only", "bool", "", "Keep remote files"}}},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
