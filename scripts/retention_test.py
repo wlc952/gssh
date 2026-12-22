@@ -12,7 +12,7 @@ import uuid
 def check(host):
     with tempfile.TemporaryDirectory(prefix="gssh-limits-", dir="/tmp") as home:
         Path(home, ".ssh").symlink_to(Path.home()/".ssh")
-        env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR="", GSSH_REMOTE_LOG_MIB="1",
+        env = dict(os.environ, HOME=home, GSSH_PROFILE="", XDG_RUNTIME_DIR="", GSSH_REMOTE_LOG_MIB="1",
                    GSSH_INSECURE_ACCEPT_NEW_HOST_KEYS="0")
         tid = "cap-" + uuid.uuid4().hex
 
@@ -24,7 +24,7 @@ def check(host):
             return json.loads(p.stdout) if p.stdout.startswith(("{", "[")) else p.stdout
 
         try:
-            job = cli(host, "--persist", "--task-id", tid, "-t", "120",
+            job = cli(host, "--connect-timeout", "45", "--persist", "--task-id", tid, "-t", "120",
                       "head -c 2097152 /dev/zero; printf 'drained' >&2; exit 17")
             assert job["execution_started"]
             out = cli("wait", tid, "--max-output", "128", "-t", "140", code=17)

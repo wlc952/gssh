@@ -89,3 +89,53 @@ func TestCaptureFlags(t *testing.T) {
 		t.Fatal("invalid flags accepted")
 	}
 }
+
+func TestCleanupChecksAllEntriesBeforeRemoval(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ref := Ref{Token: uuid.NewString()}
+	dir := filepath.Join(home, ".gssh-job-"+ref.Token)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := func() error { return exec.Command("bash", "-c", ref.cleanupScript()).Run() }
+	file := func(name string) string { return filepath.Join(dir, name) }
+	write := func(name string) {
+		if err := os.WriteFile(file(name), []byte("saved"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("out")
+	if run() == nil {
+		t.Fatal("live job removed")
+	}
+	write("done")
+	write(".keep")
+	if run() == nil {
+		t.Fatal("unknown entry accepted")
+	}
+	if b, err := os.ReadFile(file("out")); err != nil || string(b) != "saved" {
+		t.Fatal("partial cleanup", err)
+	}
+	if err := os.Remove(file(".keep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("out", file("err")); err != nil {
+		t.Fatal(err)
+	}
+	if run() == nil {
+		t.Fatal("accepted symlink")
+	}
+	if err := os.Remove(file("err")); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("directory survived cleanup")
+	}
+	if err := run(); err != nil {
+		t.Fatal("repeated cleanup", err)
+	}
+}

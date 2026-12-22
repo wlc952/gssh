@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-
 	"time"
 
 	"gssh/internal/audit"
@@ -66,10 +65,10 @@ func (s *Server) listTasks(data []byte) (*imsg.Imsg, error) {
 }
 
 func (s *Server) submit(p protocol.ExecParams) (*task.Job, error) {
-	var target session.Session
+	var target *session.SSHSession
 	var err error
 	if !p.Local {
-		target, err = s.sessions.Get(p.Name)
+		target, err = s.sessions.Resolve(p.Name, p.SessionID)
 		if err != nil {
 			return nil, err
 		}

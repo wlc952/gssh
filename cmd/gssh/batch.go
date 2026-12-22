@@ -94,7 +94,7 @@ func handleBatch(args []string) error {
 		if err == nil {
 			item.Session = info.Name
 			p := params
-			p.Name, p.TaskID = info.Name, newTaskID()
+			p.Name, p.SessionID, p.TaskID = info.Name, info.SessionID, newTaskID()
 			page, requestErr := requestPage(protocol.MsgSubmit, p, false, transferRPCDeadline(p.Timeout))
 			if requestErr == nil {
 				text := page.Text()

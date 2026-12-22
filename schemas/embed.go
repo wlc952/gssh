@@ -3,5 +3,5 @@ package schemas
 
 import _ "embed"
 
-//go:embed v1.json
-var V1 []byte
+//go:embed v2.json
+var V2 []byte

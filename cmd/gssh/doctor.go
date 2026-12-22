@@ -9,7 +9,7 @@ import (
 	transport "gssh/internal/ssh"
 )
 
-// Use a fresh connection to avoid changing the default session or reporting
+// Use a fresh connection to avoid reporting
 // a healthy cached transport when new authentication would fail.
 func handleDoctor(args []string) error {
 	fs := newFlags("doctor")

@@ -16,7 +16,7 @@ import (
 	"gssh/internal/socketpath"
 	sshclient "gssh/internal/ssh"
 	"gssh/internal/task"
-	"gssh/internal/transfer"
+
 	"gssh/pkg/imsg"
 )
 
@@ -26,10 +26,7 @@ func TestStopIsIdempotent(t *testing.T) {
 
 	srv := NewServer(filepath.Join(t.TempDir(), "gssh.sock"))
 
-	if _, err := srv.sessions.ConnectLocal("local"); err != nil {
-		t.Fatalf("ConnectLocal failed: %v", err)
-	}
-
+	srv.sessions.RegisterOfflineSession("dev", "fixture", "example.org", 22, "", time.Now())
 	if err := srv.Stop(); err != nil {
 		t.Fatalf("first Stop failed: %v", err)
 	}
@@ -193,7 +190,7 @@ func newServerWithConnectingSession(t *testing.T) (*Server, chan struct{}, <-cha
 	t.Cleanup(jobs.Close)
 	srv.jobs = jobs
 	srv.sessions = manager
-	srv.transfer = transfer.NewService(manager)
+
 	connectDone := make(chan error, 1)
 	go func() {
 		_, err := manager.ConnectSSHWithTimeout("prod", "user", "host", 22, "", "", 0)
@@ -267,4 +264,22 @@ func readLastAuditEntry(t *testing.T, homeDir string) audit.Entry {
 	}
 
 	return entry
+}
+
+func TestStaleCommandAndTransferCannotReachReusedName(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := NewServer(filepath.Join(t.TempDir(), "test.sock"))
+	defer srv.audit.Close()
+	srv.sessions.RegisterOfflineSession("dev", "u", "old", 22, "", time.Now())
+	old, _ := srv.sessions.Get("dev")
+	if err := srv.sessions.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	srv.sessions.RegisterOfflineSession("dev", "u", "new", 22, "", time.Now())
+	if _, err := srv.submit(protocol.ExecParams{Name: "dev", SessionID: old.ID, Command: "true"}); err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatal(err)
+	}
+	if _, err := srv.transferSCP(protocol.SCPParams{Name: "dev", SessionID: old.ID}, t.Context()); err == nil || !strings.Contains(err.Error(), "replaced") {
+		t.Fatal(err)
+	}
 }

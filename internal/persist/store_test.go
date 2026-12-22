@@ -71,26 +71,6 @@ func TestSessionToStateSSHIncludesReconnectMetadata(t *testing.T) {
 	}
 }
 
-func TestSessionToStateLocalOmitsSSHMetadata(t *testing.T) {
-	createdAt := time.Unix(1710000001, 0)
-	sess := &session.LocalSession{
-		Name:      "local",
-		Host:      "local",
-		User:      "tester",
-		Status:    session.StatusConnected,
-		CreatedAt: createdAt,
-	}
-
-	state := SessionToState(sess)
-
-	if state.Port != 0 {
-		t.Fatalf("Port = %d, want 0", state.Port)
-	}
-	if state.KeyPath != "" {
-		t.Fatalf("KeyPath = %q, want empty", state.KeyPath)
-	}
-}
-
 func TestSessionToStateAutoReconnect(t *testing.T) {
 	tests := []struct {
 		name     string

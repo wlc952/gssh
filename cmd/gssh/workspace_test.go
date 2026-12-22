@@ -35,7 +35,7 @@ func TestWorkspace(t *testing.T) {
 	if err != nil || strings.Contains(out, "private-value") || !strings.Contains(out, "user@build") {
 		t.Fatal(out, err)
 	}
-	if _, err := resolveSync("api", "../outside"); err == nil {
+	if _, _, err := resolveSync("api", "../outside"); err == nil {
 		t.Fatal("allowed parent escape")
 	}
 	if _, err := captureStdout(func() error { return handleWorkspace([]string{"remove", "api"}) }); err != nil {

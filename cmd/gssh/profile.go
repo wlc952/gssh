@@ -45,7 +45,7 @@ func endpoint(args []string) (string, []string, error) {
 }
 
 func requireTarget(name string) error {
-	if strings.TrimSpace(name) == "" && (os.Getenv("GSSH_REQUIRE_TARGET") == "1" || socketPath != "" && socketPath != socketpath.Default() && strings.HasPrefix(filepath.Base(socketPath), "p-")) {
+	if strings.TrimSpace(name) == "" {
 		return protocol.Errorf(protocol.InvalidParams, "explicit SSH target required, use -n NAME or gssh HOST command")
 	}
 	return nil

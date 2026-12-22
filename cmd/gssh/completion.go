@@ -82,6 +82,10 @@ compdef _gssh gssh
 	case "fish":
 		fmt.Printf("complete -c gssh -f -n '__fish_use_subcommand' -a '%s'\n", commands)
 		fmt.Println("complete -c gssh -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'")
+		fmt.Println("complete -c gssh -l profile -r -d 'Isolate agent sessions and history'")
+		fmt.Println("complete -c gssh -l socket -s S -r -d 'Unix socket'")
+		fmt.Println("complete -c gssh -n '__fish_seen_subcommand_from workspace' -a 'list create remove exec'")
+		fmt.Println("complete -c gssh -n '__fish_seen_subcommand_from skill' -a 'install show'")
 		fmt.Print(body.String())
 	default:
 		return fmt.Errorf("unsupported shell %q", shell)

@@ -9,13 +9,14 @@ make build
 uv run --with jsonschema python scripts/contract_test.py
 go test -race ./...
 go vet ./...
+python3 scripts/profile_test.py
 GOOS=windows GOARCH=amd64 go build ./...
 GOOS=linux GOARCH=amd64 go build ./...
 ```
 
 Use temporary HOME and socket paths for tests. The loopback SSH fixture in cmd/gssh/runtime_test.go creates its own identities, known_hosts file and empty agent. Tests should never depend on a user's real SSH configuration.
 
-The v1 compatibility policy is in API.md. Keep schemas/v1.json, the CLI, help and contract checks consistent. The optional scripts under scripts/ that take host arguments use real SSH machines. Run those only with explicit test targets.
+The v2 compatibility policy is in API.md. Keep schemas/v2.json, the CLI, help and contract checks consistent. The optional scripts under scripts/ that take host arguments use real SSH machines. Run those only with explicit test targets.
 
 ## Code map
 

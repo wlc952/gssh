@@ -21,7 +21,7 @@ func TestCheckAndReconnectFailureReturnsBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get failed: %v", err)
 	}
-	sess := sessIface.(*session.SSHSession)
+	sess := sessIface
 	ctx := &watchCtx{cancel: make(chan struct{}), backoff: initialBackoff}
 
 	delay := mon.checkAndReconnect(sess, ctx)

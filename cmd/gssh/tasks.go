@@ -212,7 +212,7 @@ func handleExecution(mode, dest string, args []string) error {
 		if connectOnly {
 			return printJSON(info)
 		}
-		p.Name = info.Name
+		p.Name, p.SessionID = info.Name, info.SessionID
 	}
 	if p.Stream {
 		fmt.Fprintf(os.Stderr, "Task ID: %s\n", p.TaskID)

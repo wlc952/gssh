@@ -76,9 +76,9 @@ func help() helpDocument {
 		{"-f", "string", "", "Host inventory file"}, {"--parallel", "int", "4", "Maximum concurrent hosts"},
 	}, ssh...)
 	return helpDocument{
-		Name: "gssh", APIVersion: 1, Version: version, Synopsis: "Remote task execution for agents",
+		Name: "gssh", APIVersion: 2, Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
-			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "profiles": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
+			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "explicit_targets": true, "profiles": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
 			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_log_limits": true, "remote_prune": true, "remote_process_recovery": true,
@@ -90,7 +90,7 @@ func help() helpDocument {
 			{"-h, --help", "bool", "", "Print help"},
 		},
 		Commands: []helpCommand{
-			{Name: "exec", Usage: "gssh exec [-n session] [flags] command", Description: "Execute in a session", Flags: named},
+			{Name: "exec", Usage: "gssh exec -n session [flags] command", Description: "Execute in a session", Flags: named},
 			{Name: "run", Usage: "gssh run [flags] command", Description: "Execute locally", Flags: command},
 			{Name: "ssh-style", Usage: "gssh user@host|alias [flags] [command]", Description: "Connect and optionally execute", Flags: append(named, ssh...)},
 			{Name: "tasks", Usage: "gssh tasks [--all] [--limit N] [--before ID]", Description: "List active jobs or recent history", Flags: []helpFlag{
@@ -109,27 +109,25 @@ func help() helpDocument {
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
 			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs", Flags: []helpFlag{{"--local-only", "bool", "", "Keep remote files"}}},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
-			{Name: "schema", Usage: "gssh schema", Description: "Print JSON Schema for API v1"},
-			{Name: "skill", Usage: "gssh skill show | install codex|claude|opencode", Description: "Inspect or install the bundled Agent Skill"},
+			{Name: "schema", Usage: "gssh schema", Description: "Print JSON Schema for API v2"},
+			{Name: "skill", Usage: "gssh skill show | install codex|claude|opencode [--upgrade]", Description: "Inspect or install the bundled Agent Skill"},
 			{Name: "workspace", Usage: "gssh workspace create NAME --host HOST --cwd DIR | list | remove NAME | exec NAME [flags] command", Description: "Define remote project contexts"},
 			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},
 			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},
-			{Name: "local", Usage: "gssh local [-n name]", Description: "Create a local session", Flags: []helpFlag{session}},
-			{Name: "reconnect", Usage: "gssh reconnect NAME [flags]", Description: "Reconnect without changing the default session", Flags: []helpFlag{identity, password}},
-			{Name: "use", Usage: "gssh use [flags] name", Description: "Select or reconnect a session", Flags: []helpFlag{identity, password}},
+			{Name: "reconnect", Usage: "gssh reconnect NAME [flags]", Description: "Restore an explicit SSH session", Flags: []helpFlag{identity, password}},
 			{Name: "list", Aliases: []string{"ls", "status"}, Usage: "gssh list [--json]", Description: "List sessions", Flags: []helpFlag{jsonOut}},
 			{Name: "kill", Usage: "gssh kill name", Description: "Close a session", Flags: []helpFlag{session}},
 			{Name: "scp", Aliases: []string{"sync"}, Usage: "gssh scp [flags] src dst", Description: "Copy files over SFTP", Flags: []helpFlag{
-				{"-t, --timeout", "int", "0", "Transfer deadline in seconds"}, id,
+				jsonOut, {"-t, --timeout", "int", "0", "Transfer deadline in seconds"}, id,
 			}},
-			{Name: "forward", Usage: "gssh forward [flags]", Description: "Create a port forward", Flags: []helpFlag{
+			{Name: "forward", Usage: "gssh forward -n name [flags]", Description: "Create a port forward", Flags: []helpFlag{
 				session, {"-L", "string", "", "Local port to remote port"}, {"-R", "string", "", "Remote port to local port"},
 				{"--bind", "string", "127.0.0.1", "Remote bind address"}, {"--public", "bool", "", "Allow public bind"},
 			}},
 			{Name: "forwards", Usage: "gssh forwards [--json]", Description: "List port forwards", Flags: []helpFlag{jsonOut}},
 			{Name: "forward-close", Usage: "gssh forward-close ID", Description: "Close a port forward"},
 			{Name: "start", Usage: "gssh start", Description: "Start daemon"},
-			{Name: "stop", Usage: "gssh stop", Description: "Stop daemon and cancel active commands"},
+			{Name: "stop", Usage: "gssh stop", Description: "Stop daemon and cancel ordinary jobs, leaving persistent jobs running"},
 			{Name: "ping", Usage: "gssh ping", Description: "Check daemon availability"},
 			{Name: "server", Usage: "gssh server", Description: "Run daemon in foreground"},
 			{Name: "completion", Usage: "gssh completion bash|zsh|fish", Description: "Generate shell completion"},

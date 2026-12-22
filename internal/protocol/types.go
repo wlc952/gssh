@@ -9,8 +9,9 @@ import (
 
 // SessionInfo is the serialized representation of a session returned to the CLI.
 type SessionInfo struct {
+	SessionID string `json:"session_id"`
 	Name      string `json:"name"`
-	Type      string `json:"type"` // "ssh" or "local"
+	Type      string `json:"type"`
 	Host      string `json:"host"`
 	User      string `json:"user"`
 	Port      int    `json:"port,omitempty"`
@@ -30,6 +31,8 @@ type ForwardInfo struct {
 
 // TransferResult represents a file transfer result.
 type TransferResult struct {
+	TaskID   string `json:"task_id"`
+	Session  string `json:"session"`
 	Success  bool   `json:"success"`
 	Message  string `json:"message"`
 	Bytes    int64  `json:"bytes"`
@@ -51,17 +54,12 @@ type ConnectParams struct {
 	Timeout int `json:"timeout,omitempty"`
 }
 
-type LocalParams struct {
-	TaskID string `json:"task_id,omitempty"`
-	Name   string `json:"name,omitempty"`
-}
-
 type KillParams struct {
 	TaskID string `json:"task_id,omitempty"`
 	Name   string `json:"name,omitempty"`
 }
 
-type UseParams struct {
+type ReconnectParams struct {
 	TaskID   string `json:"task_id,omitempty"`
 	Name     string `json:"name"`
 	Password string `json:"password,omitempty"`
@@ -88,12 +86,13 @@ type ForwardCloseParams struct {
 }
 
 type SCPParams struct {
-	TaskID   string `json:"task_id,omitempty"`
-	Name     string `json:"name,omitempty"`
-	Source   string `json:"source"`
-	Dest     string `json:"dest"`
-	IsUpload bool   `json:"is_upload"`
-	Timeout  int    `json:"timeout,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Source    string `json:"source"`
+	Dest      string `json:"dest"`
+	IsUpload  bool   `json:"is_upload"`
+	Timeout   int    `json:"timeout,omitempty"`
 }
 
 // --- Helper functions ---
@@ -142,8 +141,8 @@ func NewErrorPayload(err error, session, taskID string) ErrorPayload {
 		p.Retryable = re.Retryable()
 	} else {
 		var ne net.Error
-		p.Retryable = errors.As(err, &ne) && (ne.Timeout() || ne.Temporary())
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		p.Retryable = errors.As(err, &ne) && ne.Timeout()
+		if errors.Is(err, context.DeadlineExceeded) {
 			p.Retryable = true
 		}
 	}

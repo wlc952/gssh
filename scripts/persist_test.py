@@ -23,7 +23,7 @@ def cli(*args, code=0):
 
 def check(host):
     tid = "persist-" + uuid.uuid4().hex
-    p = cli(host, "--persist", "--task-id", tid, "-t", "120",
+    p = cli(host, "--connect-timeout", "45", "--persist", "--task-id", tid, "-t", "120",
             "echo before; sleep 6; echo after; echo warning >&2; exit 9")
     assert p.get("persist") and p["execution_started"], p
     print(host, "remote started", flush=True)
@@ -37,7 +37,7 @@ def verify(item):
     cli("forget", tid)
     print(host, "resumed with exit 9, cleaned", flush=True)
     for reason, rc in [("cancelled", 130), ("timed_out", 124)]:
-        p = cli(host, "--persist", "-t", "1" if rc == 124 else "90", "sleep 100")
+        p = cli(host, "--connect-timeout", "45", "--persist", "-t", "1" if rc == 124 else "90", "sleep 100")
         if rc == 130:
             cli("cancel", p["task_id"])
         result = cli("wait", p["task_id"], "-t", "120", code=rc)
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="gssh-persist-", dir="/tmp") as home:
                 break
             time.sleep(.02)
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            early = cli(args.hosts[0], "--persist", "-t", "10", "echo early")["task_id"]
+            early = cli(args.hosts[0], "--connect-timeout", "45", "--persist", "-t", "10", "echo early")["task_id"]
             assert cli("wait", early, "-t", "25")["stdout"] == "early\n"
             ids = list(pool.map(check, args.hosts))
             time.sleep(.8)

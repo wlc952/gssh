@@ -68,17 +68,18 @@ func (o OutputOptions) Validate() error {
 }
 
 type ExecParams struct {
-	Persist bool   `json:"persist,omitempty"`
-	NoLog   bool   `json:"no_log,omitempty"`
-	TaskID  string `json:"task_id"`
-	Name    string `json:"name,omitempty"`
-	Local   bool   `json:"local,omitempty"`
-	Command string `json:"command"`
-	Cwd     string `json:"cwd,omitempty"`
-	Timeout int    `json:"timeout,omitempty"`
-	Stdin   []byte `json:"stdin,omitempty"`
-	Detach  bool   `json:"detach,omitempty"`
-	Stream  bool   `json:"stream,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Persist   bool   `json:"persist,omitempty"`
+	NoLog     bool   `json:"no_log,omitempty"`
+	TaskID    string `json:"task_id"`
+	Name      string `json:"name,omitempty"`
+	Local     bool   `json:"local,omitempty"`
+	Command   string `json:"command"`
+	Cwd       string `json:"cwd,omitempty"`
+	Timeout   int    `json:"timeout,omitempty"`
+	Stdin     []byte `json:"stdin,omitempty"`
+	Detach    bool   `json:"detach,omitempty"`
+	Stream    bool   `json:"stream,omitempty"`
 	OutputOptions
 }
 

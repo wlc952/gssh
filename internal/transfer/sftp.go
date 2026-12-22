@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -13,79 +14,34 @@ import (
 
 	"gssh/internal/protocol"
 	"gssh/internal/session"
+	transport "gssh/internal/ssh"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
-// Service handles file transfer operations via SFTP.
-type Service struct {
-	sessions *session.Manager
-}
-
-// NewService creates a new transfer service.
-func NewService(sessions *session.Manager) *Service {
-	return &Service{sessions: sessions}
-}
-
-// UploadCancelable transfers files and closes only its SFTP channel when the
-// caller cancels, preserving the shared SSH session.
-func (s *Service) UploadCancelable(sessionName, localPath, remotePath string, cancel <-chan struct{}) (*protocol.TransferResult, error) {
-	sess, err := s.getSFTPSessionCancelable(sessionName, cancel)
+// Copy runs one transfer on an already resolved registration.
+func Copy(ctx context.Context, target *session.SSHSession, p protocol.SCPParams) (*protocol.TransferResult, error) {
+	sess, err := openSFTP(ctx, target)
 	if err != nil {
 		return nil, err
 	}
-	defer sess.closeOnCancel(cancel)()
-
+	defer sess.closeOnCancel(ctx.Done())()
 	start := time.Now()
-	bytes, err := sess.Upload(localPath, remotePath)
-	duration := time.Since(start).Milliseconds()
-
-	if err != nil {
-		return &protocol.TransferResult{
-			Success:  false,
-			Message:  err.Error(),
-			Bytes:    bytes,
-			Duration: duration,
-		}, nil
+	var n int64
+	if p.IsUpload {
+		n, err = sess.Upload(p.Source, p.Dest)
+	} else {
+		n, err = sess.Download(p.Source, p.Dest)
 	}
-
-	return &protocol.TransferResult{
-		Success:  true,
-		Message:  fmt.Sprintf("Transferred %d bytes in %dms", bytes, duration),
-		Bytes:    bytes,
-		Duration: duration,
-	}, nil
-}
-
-// DownloadCancelable transfers files and closes only its SFTP channel when
-// the caller cancels, preserving the shared SSH session.
-func (s *Service) DownloadCancelable(sessionName, remotePath, localPath string, cancel <-chan struct{}) (*protocol.TransferResult, error) {
-	sess, err := s.getSFTPSessionCancelable(sessionName, cancel)
+	ms := time.Since(start).Milliseconds()
+	res := &protocol.TransferResult{TaskID: p.TaskID, Session: p.Name, Bytes: n, Duration: ms, Success: err == nil}
 	if err != nil {
-		return nil, err
+		res.Message = err.Error()
+	} else {
+		res.Message = fmt.Sprintf("Transferred %d bytes in %dms", n, ms)
 	}
-	defer sess.closeOnCancel(cancel)()
-
-	start := time.Now()
-	bytes, err := sess.Download(remotePath, localPath)
-	duration := time.Since(start).Milliseconds()
-
-	if err != nil {
-		return &protocol.TransferResult{
-			Success:  false,
-			Message:  err.Error(),
-			Bytes:    bytes,
-			Duration: duration,
-		}, nil
-	}
-
-	return &protocol.TransferResult{
-		Success:  true,
-		Message:  fmt.Sprintf("Transferred %d bytes in %dms", bytes, duration),
-		Bytes:    bytes,
-		Duration: duration,
-	}, nil
+	return res, nil
 }
 
 // sessionReadyTimeout bounds how long a transfer waits for an in-flight
@@ -99,23 +55,14 @@ type sftpSession struct {
 	sshSession *ssh.Session
 }
 
-func (s *Service) getSFTPSessionCancelable(sessionName string, cancel <-chan struct{}) (*sftpSession, error) {
-	sess, err := s.sessions.Get(sessionName)
-	if err != nil {
-		return nil, err
-	}
-
-	if sess.IsLocal() {
-		return nil, fmt.Errorf("SFTP not available for local sessions")
-	}
-
-	sshSess := sess.(*session.SSHSession)
+func openSFTP(ctx context.Context, sshSess *session.SSHSession) (*sftpSession, error) {
+	cancel := ctx.Done()
 	sshClient, err := sshSess.AwaitClientCancelable(sessionReadyTimeout, cancel)
 	if err != nil {
 		return nil, err
 	}
 
-	sshChannel, err := sshClient.NewSession()
+	sshChannel, err := transport.OpenSession(ctx, sshClient)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create SFTP channel: %w", err)
 	}
@@ -140,16 +87,21 @@ func (s *Service) getSFTPSessionCancelable(sessionName string, cancel <-chan str
 		client *sftp.Client
 		err    error
 	}
-	setupDone := make(chan setupResult, 1)
+	setupDone := make(chan setupResult)
 	go func() {
-		if err := sshChannel.RequestSubsystem("sftp"); err != nil {
-			setupDone <- setupResult{err: err}
-			return
+		var c *sftp.Client
+		setupErr := sshChannel.RequestSubsystem("sftp")
+		if setupErr == nil {
+			c, setupErr = sftp.NewClientPipe(stdout, stdin)
 		}
-		client, err := sftp.NewClientPipe(stdout, stdin)
-		setupDone <- setupResult{client: client, err: err}
+		select {
+		case setupDone <- setupResult{client: c, err: setupErr}:
+		case <-cancel:
+			if c != nil {
+				_ = c.Close()
+			}
+		}
 	}()
-
 	select {
 	case setup := <-setupDone:
 		if setup.err != nil {
@@ -158,14 +110,9 @@ func (s *Service) getSFTPSessionCancelable(sessionName string, cancel <-chan str
 		}
 		return &sftpSession{client: setup.client, sshSession: sshChannel}, nil
 	case <-cancel:
-		sshChannel.Close()
-		setup := <-setupDone
-		if setup.client != nil {
-			setup.client.Close()
-		}
-		return nil, fmt.Errorf("SFTP setup for session %q was canceled", sessionName)
+		go sshChannel.Close()
+		return nil, ctx.Err()
 	}
-
 }
 
 func (s *sftpSession) Close() error {

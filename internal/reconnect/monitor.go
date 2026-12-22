@@ -18,6 +18,7 @@ type Monitor struct {
 }
 
 type watchCtx struct {
+	owner   *session.SSHSession
 	cancel  chan struct{}
 	backoff time.Duration
 }
@@ -41,25 +42,34 @@ func NewMonitor(sessions *session.Manager, forwards *portforward.Service) *Monit
 // Watch starts monitoring an SSH session for disconnection.
 func (m *Monitor) Watch(sess *session.SSHSession) {
 	m.mu.Lock()
-	if _, ok := m.watched[sess.GetName()]; ok {
+	if current, err := m.sessions.Get(sess.Name); err != nil || current != sess {
 		m.mu.Unlock()
 		return
 	}
+	if prior, ok := m.watched[sess.Name]; ok {
+		if prior.owner == sess {
+			m.mu.Unlock()
+			return
+		}
+		close(prior.cancel)
+	}
 	ctx := watchCtx{
+		owner:   sess,
 		cancel:  make(chan struct{}),
 		backoff: initialBackoff,
 	}
-	m.watched[sess.GetName()] = ctx
+	m.watched[sess.Name] = ctx
 	m.mu.Unlock()
 
 	go m.monitorLoop(sess, ctx)
 }
 
 // StopWatch stops monitoring a session.
-func (m *Monitor) StopWatch(name string) {
+func (m *Monitor) StopWatch(sess *session.SSHSession) {
+	name := sess.Name
 	m.mu.Lock()
 	ctx, ok := m.watched[name]
-	if ok {
+	if ok && (ctx.owner == sess || ctx.owner == nil) {
 		close(ctx.cancel)
 		delete(m.watched, name)
 	}
@@ -84,7 +94,7 @@ func (m *Monitor) monitorLoop(sess *session.SSHSession, ctx watchCtx) {
 func (m *Monitor) checkAndReconnect(sess *session.SSHSession, ctx *watchCtx) time.Duration {
 	status := sess.GetStatus()
 	if status == session.StatusDisconnected {
-		m.StopWatch(sess.GetName())
+		m.StopWatch(sess)
 		return monitorInterval
 	}
 	if status == session.StatusConnecting || status == session.StatusReconnecting {
@@ -97,13 +107,13 @@ func (m *Monitor) checkAndReconnect(sess *session.SSHSession, ctx *watchCtx) tim
 		return monitorInterval
 	}
 
-	name := sess.GetName()
+	name := sess.Name
 	log.Printf("[reconnect] Session %s appears dead, reconnecting", name)
 
 	// Delegate to the manager's serialized reconnect path: it closes the old
 	// client, dials with stored credentials, and re-validates registration
 	// before adopting the new one.
-	if _, err := m.sessions.Reconnect(name); err != nil {
+	if err := m.sessions.Refresh(sess, client); err != nil {
 		log.Printf("[reconnect] Failed to reconnect %s: %v (backoff: %v)", name, err, ctx.backoff)
 		delay := ctx.backoff
 		ctx.backoff = min(ctx.backoff*time.Duration(backoffFactor), maxBackoff)
@@ -113,7 +123,7 @@ func (m *Monitor) checkAndReconnect(sess *session.SSHSession, ctx *watchCtx) tim
 	ctx.backoff = initialBackoff
 
 	if m.forwards != nil {
-		m.forwards.RestartAll(name, sess.GetSSHClient())
+		m.forwards.RestartAll(sess, sess.GetSSHClient())
 	}
 
 	log.Printf("[reconnect] Session %s reconnected successfully", name)

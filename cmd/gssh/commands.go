@@ -82,32 +82,8 @@ func applySSHConfig(host, user string, port int, key string, userSet, portSet, k
 	return host, user, port, key, c.ProxyJump
 }
 
-func handleLocal(args []string) error {
-	fs := newFlags("local")
-
-	name := fs.String("n", "", "Session name")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
-	params := protocol.LocalParams{Name: *name}
-
-	result, err := sendRequest(protocol.MsgLocal, params)
-	if err != nil {
-		return err
-	}
-
-	var info protocol.SessionInfo
-	if err := json.Unmarshal(result, &info); err != nil {
-		return fmt.Errorf("failed to parse result: %w", err)
-	}
-
-	fmt.Printf("Local session created: %s\n", info.Name)
-	return nil
-}
-
-func handleUse(args []string, reconnect bool) error {
-	fs := newFlags("use")
+func handleReconnect(args []string) error {
+	fs := newFlags("reconnect")
 	args = flagsFirst(args)
 	passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin (avoids exposing it in process arguments)")
 	keyPath := fs.String("i", "", "SSH key path (for reconnecting offline session)")
@@ -129,11 +105,7 @@ func handleUse(args []string, reconnect bool) error {
 			return err
 		}
 	}
-	method := protocol.MsgUse
-	if reconnect {
-		method = protocol.MsgReconnectSession
-	}
-	_, err = sendRequestWithTimeout(method, protocol.UseParams{
+	_, err = sendRequestWithTimeout(protocol.MsgReconnectSession, protocol.ReconnectParams{
 		Name:     fs.Arg(0),
 		Password: resolvedPassword,
 		KeyPath:  *keyPath,
@@ -142,11 +114,7 @@ func handleUse(args []string, reconnect bool) error {
 		return err
 	}
 
-	if reconnect {
-		return printJSON(map[string]string{"session": fs.Arg(0), "status": "connected"})
-	}
-	fmt.Printf("Using session: %s\n", fs.Arg(0))
-	return nil
+	return printJSON(map[string]string{"session": fs.Arg(0), "status": "connected"})
 }
 
 func readPassword(fromStdin bool) (string, error) {
@@ -167,7 +135,9 @@ func handleKill(args []string) error {
 		return err
 	}
 
-	// Support positional argument
+	if fs.NArg() > 1 || *name != "" && fs.NArg() != 0 {
+		return fmt.Errorf("expected exactly one session name")
+	}
 	nameStr := *name
 	if nameStr == "" && fs.NArg() > 0 {
 		nameStr = fs.Arg(0)
@@ -437,6 +407,7 @@ func handleForwardClose(args []string) error {
 
 func handleSCP(args []string, resolveWorkspace bool) error {
 	fs := newFlags("scp")
+	jsonOut := fs.Bool("json", false, "Emit transfer result as JSON")
 	timeout := fs.Int("t", 0, "Transfer timeout in seconds")
 	fs.IntVar(timeout, "timeout", 0, "Transfer timeout in seconds")
 	taskID := fs.String("task-id", "", "Task ID for cancellation")
@@ -463,12 +434,13 @@ func handleSCP(args []string, resolveWorkspace bool) error {
 		return fmt.Errorf("empty remote path: specify one explicitly (e.g. %s:/var/log/app.log)", srcSess)
 	}
 
+	var sessionID string
 	if resolveWorkspace {
 		var err error
 		if srcRemote {
-			srcPath, err = resolveSync(srcSess, srcPath)
+			srcPath, sessionID, err = resolveSync(srcSess, srcPath)
 		} else {
-			dstPath, err = resolveSync(dstSess, dstPath)
+			dstPath, sessionID, err = resolveSync(dstSess, dstPath)
 		}
 		if err != nil {
 			return err
@@ -502,7 +474,13 @@ func handleSCP(args []string, resolveWorkspace bool) error {
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "Task ID: %s\n", params.TaskID)
+	params.SessionID = sessionID
+	if !protocol.ValidID(params.TaskID) {
+		return protocol.Errorf(protocol.InvalidParams, "invalid transfer task ID")
+	}
+	if !*jsonOut {
+		fmt.Fprintf(os.Stderr, "Task ID: %s\n", params.TaskID)
+	}
 	result, err := sendRequestWithTimeout(protocol.MsgSCP, params, transferRPCDeadline(*timeout))
 	if err != nil {
 		return err
@@ -513,6 +491,15 @@ func handleSCP(args []string, resolveWorkspace bool) error {
 		return fmt.Errorf("failed to parse result: %w", err)
 	}
 
+	if *jsonOut {
+		if err := printJSON(transferResult); err != nil {
+			return err
+		}
+		if !transferResult.Success {
+			return exitStatus(1)
+		}
+		return nil
+	}
 	if transferResult.Success {
 		fmt.Printf("Success: %s\n", transferResult.Message)
 	} else {

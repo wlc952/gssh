@@ -47,7 +47,7 @@ type Server struct {
 	jobs       *task.Manager
 	storeLock  *os.File
 	forwards   *portforward.Service
-	transfer   *transfer.Service
+
 	reconnect  *reconnect.Monitor
 	persist    *persist.Store
 	audit      *audit.Logger
@@ -68,7 +68,7 @@ func NewServer(socketPath string) *Server {
 		socketPath: socketPath,
 		sessions:   sessions,
 		forwards:   portforward.NewService(sessions),
-		transfer:   transfer.NewService(sessions),
+
 		persist:    persist.NewStore(socketpath.StateDir(socketPath)),
 		audit:      audit.NewLogger(socketpath.StateDir(socketPath)),
 		shutdown:   make(chan struct{}),
@@ -202,6 +202,7 @@ func (s *Server) stop(reply net.Conn) error {
 			s.jobs.Close()
 		}
 		s.sessions.KillAll()
+		s.forwards.CloseSession(nil)
 
 		// 4. Drain active handlers. Connections can appear while shutdown is in progress,
 		// so keep closing tracked conns until all handlers exit.
@@ -247,8 +248,14 @@ func (s *Server) handleConn(conn net.Conn) {
 		conn.Close()
 	}()
 
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	msg, err := imsg.ReadMessage(conn)
 	if err != nil {
+		return
+	}
+	if msg.Type != protocol.MsgHello && msg.Type != protocol.MsgStop {
+		e := protocol.Errorf(protocol.Incompatible, "upgrade CLI and daemon together")
+		_ = imsg.WriteMessage(conn, imsg.NewImsg(protocol.MsgError, marshalRPCError(e, "", "")))
 		return
 	}
 	if msg.Type == protocol.MsgHello {
@@ -261,6 +268,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			return
 		}
 	}
+	_ = conn.SetReadDeadline(time.Time{})
 	sessionName, taskID := requestContext(msg.Payload)
 	var response *imsg.Imsg
 	switch msg.Type {
@@ -324,14 +332,11 @@ func (s *Server) handleSCPRequest(conn net.Conn, msg *imsg.Imsg, sessionName, ta
 }
 
 func (s *Server) transferSCP(params protocol.SCPParams, ctx context.Context) (*imsg.Imsg, error) {
-	cancel := ctx.Done()
-	var result *protocol.TransferResult
-	var err error
-	if params.IsUpload {
-		result, err = s.transfer.UploadCancelable(params.Name, params.Source, params.Dest, cancel)
-	} else {
-		result, err = s.transfer.DownloadCancelable(params.Name, params.Source, params.Dest, cancel)
+	target, err := s.sessions.Resolve(params.Name, params.SessionID)
+	if err != nil {
+		return nil, err
 	}
+	result, err := transfer.Copy(ctx, target, params)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("transfer timed out after %d seconds", params.Timeout)
 	} else if ctx.Err() != nil {
@@ -413,20 +418,7 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 		}
 		// Start reconnect monitor for SSH sessions
 		s.reconnect.Watch(sess)
-		s.audit.Log(audit.Entry{Session: sess.GetName(), Action: "connect", Result: "success"})
-		info := sessionToInfo(sess)
-		payload, _ := protocol.EncodePayload(info)
-		return imsg.NewImsg(protocol.MsgResult, payload), nil
-
-	case protocol.MsgLocal:
-		var params protocol.LocalParams
-		if err := protocol.DecodePayload(msg.Payload, &params); err != nil {
-			return nil, fmt.Errorf("invalid params: %w", err)
-		}
-		sess, err := s.sessions.ConnectLocal(params.Name)
-		if err != nil {
-			return nil, err
-		}
+		s.audit.Log(audit.Entry{Session: sess.Name, Action: "connect", Result: "success"})
 		info := sessionToInfo(sess)
 		payload, _ := protocol.EncodePayload(info)
 		return imsg.NewImsg(protocol.MsgResult, payload), nil
@@ -436,8 +428,13 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 		if err := protocol.DecodePayload(msg.Payload, &params); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		s.reconnect.StopWatch(params.Name)
-		err := s.sessions.Kill(params.Name)
+		sess, err := s.sessions.Get(params.Name)
+		if err != nil {
+			return nil, err
+		}
+		err = s.sessions.Remove(sess)
+		s.reconnect.StopWatch(sess)
+		s.forwards.CloseSession(sess)
 		if err != nil {
 			return nil, err
 		}
@@ -453,22 +450,17 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 		payload, _ := protocol.EncodePayload(infos)
 		return imsg.NewImsg(protocol.MsgResult, payload), nil
 
-	case protocol.MsgUse, protocol.MsgReconnectSession:
-		var params protocol.UseParams
+	case protocol.MsgReconnectSession:
+		var params protocol.ReconnectParams
 		if err := protocol.DecodePayload(msg.Payload, &params); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		var err error
-		if msg.Type == protocol.MsgUse {
-			err = s.sessions.Use(params.Name, params.Password, params.KeyPath)
-		} else {
-			err = s.sessions.EnsureConnected(params.Name, params.Password, params.KeyPath)
-		}
+		err := s.sessions.EnsureConnected(params.Name, params.Password, params.KeyPath)
 		if err != nil {
 			return nil, err
 		}
-		if sess, err := s.sessions.Get(params.Name); err == nil && !sess.IsLocal() {
-			s.reconnect.Watch(sess.(*session.SSHSession))
+		if sess, err := s.sessions.Get(params.Name); err == nil {
+			s.reconnect.Watch(sess)
 		}
 		return imsg.NewImsg(protocol.MsgResult, []byte(`{"status":"ok"}`)), nil
 
@@ -520,21 +512,16 @@ func (s *Server) logTransferAudit(sessionName, action, command string, err error
 	s.audit.Log(audit.Entry{Session: sessionName, Action: action, Command: command, Result: resultStr, Detail: detail})
 }
 
-func sessionToInfo(sess session.Session) protocol.SessionInfo {
-	port := 0
-	if !sess.IsLocal() {
-		sshSess := sess.(*session.SSHSession)
-		port = sshSess.Port
-	}
-
+func sessionToInfo(sess *session.SSHSession) protocol.SessionInfo {
 	return protocol.SessionInfo{
-		Name:      sess.GetName(),
-		Type:      sess.GetType(),
-		Host:      sess.GetHost(),
-		User:      sess.GetUser(),
-		Port:      port,
+		SessionID: sess.ID,
+		Name:      sess.Name,
+		Type:      "ssh",
+		Host:      sess.Host,
+		User:      sess.User,
+		Port:      sess.Port,
 		Status:    string(sess.GetStatus()),
-		CreatedAt: sess.GetCreatedAt().Unix(),
+		CreatedAt: sess.CreatedAt.Unix(),
 	}
 }
 
@@ -551,8 +538,7 @@ func (s *Server) restoreState() {
 
 	log.Printf("[server] Restoring %d sessions from state", len(states))
 	for _, state := range states {
-		if state.Type == "local" {
-			s.sessions.ConnectLocal(state.Name)
+		if state.Type != "ssh" {
 			continue
 		}
 
@@ -560,7 +546,7 @@ func (s *Server) restoreState() {
 		// background when non-interactive auth is available (explicit key,
 		// or default key material via agent/default key files). Password-only
 		// sessions stay offline (passwords are never persisted) until the
-		// agent runs `gssh use <name> --password-stdin`.
+		// agent runs `gssh reconnect <name> --password-stdin`.
 		s.sessions.RegisterOfflineSession(
 			state.Name, state.User, state.Host, state.Port,
 			state.KeyPath, time.Unix(state.CreatedAt, 0), state.ProxyJump,

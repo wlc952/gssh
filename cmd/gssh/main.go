@@ -9,14 +9,14 @@ import (
 	"strings"
 
 	"gssh/internal/protocol"
-	"gssh/internal/socketpath"
+
 	sshconfig "gssh/internal/ssh"
 	"gssh/schemas"
 )
 
 var (
 	socketPath string
-	version    = "v1.3.0"
+	version    = "v2.0.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -101,7 +101,7 @@ func runCLI(args []string) error {
 		if len(subArgs) > 0 {
 			return fmt.Errorf("usage: gssh schema")
 		}
-		_, err = os.Stdout.Write(schemas.V1)
+		_, err = os.Stdout.Write(schemas.V2)
 	case "skill":
 		err = handleSkill(subArgs)
 	case "workspace":
@@ -111,7 +111,9 @@ func runCLI(args []string) error {
 	case "connect":
 		err = handleExecution("connect", "", subArgs)
 	case "local":
-		err = handleLocal(subArgs)
+		return protocol.Errorf(protocol.InvalidParams, "local sessions were removed in v2, use gssh run COMMAND")
+	case "use":
+		return protocol.Errorf(protocol.InvalidParams, "use was removed in v2, use gssh reconnect NAME or gssh exec -n NAME COMMAND")
 	case "kill":
 		err = handleKill(subArgs)
 	case "cancel", "task", "logs", "wait", "forget":
@@ -126,8 +128,8 @@ func runCLI(args []string) error {
 		err = handleExecution(cmd, "", subArgs)
 	case "list", "ls", "status":
 		err = handleList(subArgs)
-	case "use", "reconnect":
-		err = handleUse(subArgs, cmd == "reconnect")
+	case "reconnect":
+		err = handleReconnect(subArgs)
 	case "forward":
 		err = handleForward(subArgs)
 	case "forwards":
@@ -180,7 +182,7 @@ func printUsage() {
   gssh doctor destination                 Test a fresh SSH connection
   gssh alias [flags] [command]           Use a configured HostName alias
   gssh connect [-p port] [-i key] [-n name] [--password-stdin] user@host
-  gssh exec [-n session] [flags] command
+  gssh exec -n session [flags] command
   gssh run [flags] command               Run on this machine
   gssh batch -f hosts [--parallel N] [flags] -- command
 
@@ -193,13 +195,13 @@ func printUsage() {
   gssh cancel ID                         Request cancellation
   gssh forget ID [--local-only]          Delete finished task and logs
 
-  gssh local [-n name] | list [--json] | use name | kill name
-  gssh scp|sync [-t seconds] [--task-id ID] source destination
-  gssh forward [-n name] -L local:remote | -R remote:local [--bind addr|--public]
+  gssh list [--json] | kill name
+  gssh scp|sync [--json] [-t seconds] [--task-id ID] source destination
+  gssh forward -n name -L local:remote | -R remote:local [--bind addr|--public]
   gssh forwards [--json] | forward-close ID
   gssh start | stop | ping | server
-  gssh schema                            Print the v1 response schema
-  gssh skill show | install codex|claude|opencode
+  gssh schema                            Print the v2 response schema
+  gssh skill show | install codex|claude|opencode [--upgrade]
   gssh completion bash|zsh|fish | help --json | --version
   gssh --profile NAME ...                Independent agent daemon and history
   gssh reconnect NAME [-i key | --password-stdin]
@@ -225,5 +227,5 @@ Example
   gssh exec -n dev --detach --task-id build-42 'make -j4'
   gssh logs build-42 --tail 50
   gssh wait build-42
-`, version, socketpath.Default())
+`, version, socketPath)
 }

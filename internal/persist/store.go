@@ -108,30 +108,25 @@ func (s *Store) Load() ([]SessionState, error) {
 }
 
 // SessionToState converts a session to its persistable state.
-func SessionToState(sess session.Session) SessionState {
+func SessionToState(sess *session.SSHSession) SessionState {
 	state := SessionState{
-		Name:      sess.GetName(),
-		Type:      sess.GetType(),
-		Host:      sess.GetHost(),
-		User:      sess.GetUser(),
+		Name:      sess.Name,
+		Type:      "ssh",
+		Host:      sess.Host,
+		User:      sess.User,
 		Status:    string(sess.GetStatus()),
-		CreatedAt: sess.GetCreatedAt().Unix(),
+		CreatedAt: sess.CreatedAt.Unix(),
 	}
 
-	if !sess.IsLocal() {
-		sshSess := sess.(*session.SSHSession)
-		state.Port = sshSess.Port
-		state.KeyPath = sshSess.GetKeyPath()
-		state.ProxyJump = sshSess.ProxyJump
-		// Auto-reconnect is possible for anything but password-only auth.
-		state.AutoReconnect = sshSess.GetKeyPath() != "" || sshSess.GetPassword() == ""
-	}
-
+	state.Port = sess.Port
+	state.KeyPath = sess.GetKeyPath()
+	state.ProxyJump = sess.ProxyJump
+	state.AutoReconnect = state.KeyPath != "" || sess.GetPassword() == ""
 	return state
 }
 
 // CollectState collects state from all active sessions.
-func CollectState(sessions []session.Session) []SessionState {
+func CollectState(sessions []*session.SSHSession) []SessionState {
 	states := make([]SessionState, len(sessions))
 	for i, s := range sessions {
 		states[i] = SessionToState(s)

@@ -216,17 +216,18 @@ func (w workspace) run(name string, args []string) error {
 	return handleExecution("ssh", w.Host, append(defaults, args...))
 }
 
-func resolveSync(name, remotePath string) (string, error) {
+func resolveSync(name, remotePath string) (string, string, error) {
 	w, ok, err := lookupWorkspace(name)
 	if err != nil || !ok {
-		return remotePath, err
+		return remotePath, "", err
 	}
 	if !localRelative(remotePath) {
-		return "", fmt.Errorf("workspace paths must be relative to the configured directory")
+		return "", "", fmt.Errorf("workspace paths must be relative to the configured directory")
 	}
 	f := sshFlags{port: 22, timeout: 10}
-	if _, err := f.connect(w.Host, name, ""); err != nil {
-		return "", err
+	info, err := f.connect(w.Host, name, "")
+	if err != nil {
+		return "", "", err
 	}
-	return path.Join(w.Cwd, remotePath), nil
+	return path.Join(w.Cwd, remotePath), info.SessionID, nil
 }

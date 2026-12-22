@@ -162,7 +162,7 @@ func (j *Job) save() error {
 	return os.Rename(tmp.Name(), filepath.Join(j.output.dir, "task.json"))
 }
 
-func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, error) {
+func (m *Manager) Submit(target *session.SSHSession, p protocol.ExecParams) (*Job, error) {
 	if !protocol.ValidID(p.TaskID) || p.Command == "" || p.Timeout < 0 || p.Timeout > protocol.MaxSeconds ||
 		(p.NoLog && (p.Stream || p.Detach)) || p.Detach && p.Stream || (target == nil) != p.Local || p.Offset != nil {
 		return nil, protocol.Errorf(protocol.InvalidParams, "invalid task, command, execution mode or timeout")
@@ -172,7 +172,7 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	}
 	kind, name := "local", ""
 	if target != nil {
-		kind, name = target.GetType(), target.GetName()
+		kind, name = "ssh", target.Name
 	}
 	if p.Persist && (kind != "ssh" || m.sessions == nil || !p.Detach || p.NoLog || len(p.Stdin) > 0) {
 		return nil, protocol.Errorf(protocol.InvalidParams, "--persist requires SSH without stdin")
@@ -198,7 +198,7 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	}
 	if p.Persist {
 		j.info.Persist = true
-		j.remote = remote.New(target.(*session.SSHSession))
+		j.remote = remote.New(target)
 		j.remote.CapBytes = m.limits.remoteBytes
 		j.ready = make(chan struct{})
 	}

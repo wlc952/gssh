@@ -15,6 +15,7 @@ import (
 	"gssh/internal/protocol"
 	"gssh/internal/session"
 	"gssh/internal/shellquote"
+	transport "gssh/internal/ssh"
 )
 
 type Outcome struct {
@@ -28,8 +29,8 @@ func beforeStart(err error) Outcome { return Outcome{Err: err, NotStarted: true}
 func exited(code int) Outcome       { return Outcome{ExitCode: &code} }
 
 // A nil target is an explicit one-shot local command.
-func Run(ctx context.Context, target session.Session, p protocol.ExecParams, started func(), stdout, stderr io.Writer) Outcome {
-	if target == nil || target.IsLocal() {
+func Run(ctx context.Context, target *session.SSHSession, p protocol.ExecParams, started func(), stdout, stderr io.Writer) Outcome {
+	if target == nil {
 		cmd := exec.CommandContext(ctx, "/bin/bash", "-c", p.Command)
 		cmd.Dir = p.Cwd
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(p.Stdin), stdout, stderr
@@ -54,7 +55,7 @@ func Run(ctx context.Context, target session.Session, p protocol.ExecParams, sta
 		return Outcome{Err: err}
 	}
 
-	client, err := target.(*session.SSHSession).AwaitClientCancelable(20*time.Second, ctx.Done())
+	client, err := target.AwaitClientCancelable(20*time.Second, ctx.Done())
 	if err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
@@ -64,34 +65,8 @@ func Run(ctx context.Context, target session.Session, p protocol.ExecParams, sta
 	return remote(ctx, client, p, started, stdout, stderr)
 }
 
-// NewSession can block on a stalled connection. Give ownership of a late
-// channel to the opener so it can never start a command after cancellation.
-func openSession(ctx context.Context, client *ssh.Client) (*ssh.Session, error) {
-	type result struct {
-		s   *ssh.Session
-		err error
-	}
-	ready := make(chan result)
-	go func() {
-		s, err := client.NewSession()
-		select {
-		case ready <- result{s, err}:
-		case <-ctx.Done():
-			if s != nil {
-				_ = s.Close()
-			}
-		}
-	}()
-	select {
-	case r := <-ready:
-		return r.s, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 func remote(ctx context.Context, client *ssh.Client, p protocol.ExecParams, started func(), stdout, stderr io.Writer) Outcome {
-	s, err := openSession(ctx, client)
+	s, err := transport.OpenSession(ctx, client)
 	if err != nil {
 		return beforeStart(err)
 	}

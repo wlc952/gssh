@@ -94,9 +94,7 @@ func expandConfigPath(p string) string {
 }
 
 func hostPatternMatch(pattern, alias string) bool {
-	if strings.HasPrefix(pattern, "!") {
-		pattern = pattern[1:]
-	}
+	pattern = strings.TrimPrefix(pattern, "!")
 	matched, _ := filepath.Match(pattern, alias)
 	if pattern == alias {
 		matched = true

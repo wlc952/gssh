@@ -40,9 +40,8 @@ func (r Ref) Valid() bool {
 	return err == nil && id.String() == r.Token && r.Out >= 0 && r.Err >= 0 && r.Host != "" && r.User != ""
 }
 
-func (r Ref) Matches(s session.Session) bool {
-	t, ok := s.(*session.SSHSession)
-	return ok && t.User == r.User && t.Host == r.Host && t.Port == r.Port && t.ProxyJump == r.Jump
+func (r Ref) Matches(t *session.SSHSession) bool {
+	return t != nil && t.User == r.User && t.Host == r.Host && t.Port == r.Port && t.ProxyJump == r.Jump
 }
 
 //go:embed supervisor.sh
@@ -170,7 +169,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return b.data.Write(p)
 }
 
-func (r Ref) request(ctx context.Context, target session.Session, script string) ([]byte, exec.Outcome) {
+func (r Ref) request(ctx context.Context, target *session.SSHSession, script string) ([]byte, exec.Outcome) {
 	if !r.Valid() || !r.Matches(target) {
 		return nil, exec.Outcome{NotStarted: true, Err: errors.New("persistent task target mismatch")}
 	}
@@ -184,7 +183,7 @@ func (r Ref) request(ctx context.Context, target session.Session, script string)
 	return out.data.Bytes(), res
 }
 
-func (r Ref) Launch(ctx context.Context, target session.Session, p protocol.ExecParams) exec.Outcome {
+func (r Ref) Launch(ctx context.Context, target *session.SSHSession, p protocol.ExecParams) exec.Outcome {
 	data, res := r.request(ctx, target, r.launchScript(p))
 	if res.Err != nil {
 		return res
@@ -200,7 +199,7 @@ func (r Ref) Launch(ctx context.Context, target session.Session, p protocol.Exec
 
 var ErrMissing = errors.New("remote supervisor record missing")
 
-func (r Ref) Poll(ctx context.Context, target session.Session) (Snapshot, error) {
+func (r Ref) Poll(ctx context.Context, target *session.SSHSession) (Snapshot, error) {
 	data, res := r.request(ctx, target, r.pollScript())
 	if res.Err != nil {
 		return Snapshot{}, res.Err
@@ -214,15 +213,10 @@ func (r Ref) Poll(ctx context.Context, target session.Session) (Snapshot, error)
 	return r.parse(data)
 }
 
-func (r Ref) Cleanup(ctx context.Context, target session.Session) error {
+func (r Ref) Cleanup(ctx context.Context, target *session.SSHSession) error {
 	// Remove only files owned by the gssh wrapper for this UUID. Refuse a
 	// live job, unexpected files or a symlink in place of the job directory.
-	_, res := r.request(ctx, target, r.preamble()+`
-[[ -d "$dir" ]] || exit 0
-[[ ! -L "$dir" && -s "$dir/done" ]] || exit 87
-rm -f "$dir"/{out,err,pid,cancel,out.pipe,err.pipe,out.extra,err.extra,io-error} || exit 87
-rm -f "$dir/done" && rmdir "$dir"
-`)
+	_, res := r.request(ctx, target, r.cleanupScript())
 	if res.Err != nil {
 		return res.Err
 	}
@@ -230,4 +224,25 @@ rm -f "$dir/done" && rmdir "$dir"
 		return errors.New("cannot remove remote job directory")
 	}
 	return nil
+}
+
+// Check the entire directory before unlinking anything. An unexpected
+// entry must leave both logs and the completion receipt available.
+func (r Ref) cleanupScript() string {
+	return r.preamble() + `
+[[ ! -L "$dir" ]] || exit 87
+[[ -e "$dir" ]] || exit 0
+[[ -d "$dir" && -s "$dir/done" ]] || exit 87
+shopt -s dotglob nullglob
+for f in "$dir"/*; do
+    [[ ! -L "$f" ]] || exit 87
+    case "${f##*/}" in
+        out|err|pid|done|cancel|out.extra|err.extra|io-error) [[ -f "$f" ]] || exit 87 ;;
+        out.pipe|err.pipe) [[ -p "$f" ]] || exit 87 ;;
+        *) exit 87 ;;
+    esac
+done
+rm -f "$dir"/{out,err,pid,cancel,out.pipe,err.pipe,out.extra,err.extra,io-error} || exit 87
+rm -f "$dir/done" && rmdir "$dir"
+`
 }

@@ -19,7 +19,7 @@ import (
 const rpcTimeout = 10 * time.Second
 
 // connectRPCTimeout covers SSH dial (up to 10s) plus auth round-trips for
-// commands that may establish a connection (connect, use-with-reconnect).
+// commands that may establish a connection (connect, reconnect).
 const connectRPCTimeout = 30 * time.Second
 
 // connectRPCDeadline gives the RPC enough time for the requested SSH

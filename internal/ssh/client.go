@@ -214,12 +214,16 @@ func connectWithTimeout(user, host string, port int, auth AuthConfig, timeout ti
 			goClient = ssh.NewClient(cc, chans, reqs)
 		}
 	} else {
+		jumpTransport := jump.Transport()
+		if jumpTransport == nil {
+			return nil, fmt.Errorf("jump connection closed")
+		}
 		dialCh := make(chan struct {
 			conn    net.Conn
 			dialErr error
 		}, 1)
 		go func() {
-			conn, dialErr := jump.GoClient.Dial("tcp", addr)
+			conn, dialErr := jumpTransport.Dial("tcp", addr)
 			dialCh <- struct {
 				conn    net.Conn
 				dialErr error

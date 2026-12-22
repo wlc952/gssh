@@ -29,6 +29,9 @@ func TestSkillInstall(t *testing.T) {
 		if err := install(); err == nil {
 			t.Fatal("overwrote existing skill")
 		}
+		if err := handleSkill([]string{"install", agent, "--upgrade"}); err == nil {
+			t.Fatal("upgraded modified skill")
+		}
 		if b, _ := os.ReadFile(file); string(b) != "custom" {
 			t.Fatal("file changed")
 		}

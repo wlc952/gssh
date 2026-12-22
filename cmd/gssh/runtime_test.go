@@ -70,12 +70,9 @@ func runTestCLI(t *testing.T, args ...string) (string, error) {
 
 func TestCommandLifecycleCLI(t *testing.T) {
 	testDaemon(t)
-	if _, err := runTestCLI(t, "local", "-n", "dev"); err != nil {
-		t.Fatal(err)
-	}
-	data, err := runTestCLI(t, "exec", "-n", "dev", "--task-id", "build", "--detach", "-e", "BUILD=42", "echo zero; echo $BUILD; echo warning >&2; exit 7")
+	data, err := runTestCLI(t, "run", "--task-id", "build", "--detach", "-e", "BUILD=42", "echo zero; echo $BUILD; echo warning >&2; exit 7")
 	var info protocol.TaskInfo
-	if err != nil || json.Unmarshal([]byte(data), &info) != nil || info.Session != "dev" || info.TaskID != "build" {
+	if err != nil || json.Unmarshal([]byte(data), &info) != nil || info.Kind != "local" || info.TaskID != "build" {
 		t.Fatalf("submit: %s %v", data, err)
 	}
 	data, err = runTestCLI(t, "wait", "build", "--tail", "1")
@@ -87,12 +84,12 @@ func TestCommandLifecycleCLI(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(data), &page) != nil || page.NextOffset != 4 {
 		t.Fatalf("logs: %s %v", data, err)
 	}
-	_, err = runTestCLI(t, "exec", "-n", "dev", "--task-id", "build", "true")
+	_, err = runTestCLI(t, "run", "--task-id", "build", "true")
 	if err == nil {
 		t.Fatal("duplicate ran")
 	}
 	e := cliError(err)
-	if e.TaskID != "build" || e.Session != "dev" || e.Code != protocol.DuplicateTask || e.Retryable {
+	if e.TaskID != "build" || e.Session != "" || e.Code != protocol.DuplicateTask || e.Retryable {
 		t.Fatalf("lost error fields: %+v", e)
 	}
 	data, err = runTestCLI(t, "tasks", "--all", "--limit", "1")
@@ -112,7 +109,7 @@ func TestWaitAndFollowerDisconnectDoNotCancel(t *testing.T) {
 	if _, err := runTestCLI(t, "run", "--detach", "--task-id", "quiet", "echo ready; sleep 30"); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := dialOnce()
+	conn, err := checkedDial(protocol.MsgLogs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +139,7 @@ func TestWaitAndFollowerDisconnectDoNotCancel(t *testing.T) {
 
 func TestStreamClientDisconnectStopsCommand(t *testing.T) {
 	testDaemon(t)
-	conn, err := dialOnce()
+	conn, err := checkedDial(protocol.MsgSubmit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,5 +346,26 @@ func TestFilteredLogs(t *testing.T) {
 	}
 	if _, err = runTestCLI(t, "logs", "filter", "--grep", "["); err == nil {
 		t.Fatal("invalid regex accepted")
+	}
+}
+
+func TestNoLegacyExecutionFallback(t *testing.T) {
+	testDaemon(t)
+	for _, args := range [][]string{{"local"}, {"use", "dev"}, {"exec", "true"}, {"kill"}, {"forward", "-L", "8000:80"}} {
+		if _, err := runTestCLI(t, args...); err == nil || cliError(err).Code != protocol.InvalidParams {
+			t.Fatalf("unexpected legacy command: %v, %v", args, err)
+		}
+	}
+	c, err := dialOnce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = sendRequestOnConn(c, protocol.MsgSubmit, protocol.ExecParams{Local: true, Command: "true", TaskID: "legacy"}, time.Second)
+	if err == nil || cliError(err).Code != protocol.Incompatible {
+		t.Fatal(err)
+	}
+	if _, err = runTestCLI(t, "task", "legacy"); err == nil || cliError(err).Code != protocol.TaskNotFound {
+		t.Fatal(err)
 	}
 }

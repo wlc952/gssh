@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -15,9 +16,6 @@ func TestNewManager(t *testing.T) {
 	}
 	if len(m.sessions) != 0 {
 		t.Errorf("expected empty sessions map")
-	}
-	if m.GetDefaultName() != "" {
-		t.Errorf("expected empty default name")
 	}
 }
 
@@ -35,104 +33,32 @@ func TestAwaitClientCancelable(t *testing.T) {
 	}
 }
 
-func TestConnectLocal(t *testing.T) {
+func TestExplicitTargetLifecycle(t *testing.T) {
 	m := NewManager()
-
-	sess, err := m.ConnectLocal("local")
-	if err != nil {
-		t.Fatalf("ConnectLocal failed: %v", err)
+	for _, name := range []string{"b", "a"} {
+		m.RegisterOfflineSession(name, "user", "host", 22, "", time.Now())
 	}
-
-	if sess.GetName() != "local" {
-		t.Errorf("Name = %s, want local", sess.GetName())
+	list := m.List()
+	if len(list) != 2 || list[0].Name != "a" || list[1].Name != "b" {
+		t.Fatal(list)
 	}
-	if sess.GetType() != "local" {
-		t.Errorf("Type = %s, want local", sess.GetType())
+	if _, err := m.Get(""); err == nil {
+		t.Fatal("implicit target accepted")
 	}
-	if !sess.IsLocal() {
-		t.Error("IsLocal should be true")
+	if err := m.Remove(&SSHSession{}); err == nil {
+		t.Fatal("implicit kill accepted")
 	}
-	if sess.GetStatus() != StatusConnected {
-		t.Errorf("Status = %s, want connected", sess.GetStatus())
+	if err := m.Remove(list[0]); err != nil {
+		t.Fatal(err)
 	}
-	if m.GetDefaultName() != "local" {
-		t.Errorf("Default = %s, want local", m.GetDefaultName())
+	if _, err := m.Get("a"); err == nil {
+		t.Fatal("removed session visible")
 	}
-
-	// Duplicate local session returns same
-	sess2, err := m.ConnectLocal("local")
-	if err != nil {
-		t.Fatalf("ConnectLocal duplicate failed: %v", err)
+	if _, err := m.Get("b"); err != nil {
+		t.Fatal(err)
 	}
-	if sess2.GetName() != sess.GetName() {
-		t.Error("duplicate should return same session")
-	}
-}
-
-func TestUseLocal(t *testing.T) {
-	m := NewManager()
-	_, _ = m.ConnectLocal("local")
-
-	err := m.Use("local", "", "")
-	if err != nil {
-		t.Fatalf("Use failed: %v", err)
-	}
-	if m.GetDefaultName() != "local" {
-		t.Errorf("Default = %s, want local", m.GetDefaultName())
-	}
-
-	err = m.Use("nonexistent", "", "")
-	if err == nil {
-		t.Error("Use should fail for nonexistent session")
-	}
-}
-
-func TestUseSetsDefaultOnNewSession(t *testing.T) {
-	m := NewManager()
-
-	// First local session becomes default
-	_, _ = m.ConnectLocal("first")
-	if m.GetDefaultName() != "first" {
-		t.Errorf("Default = %s, want first", m.GetDefaultName())
-	}
-
-	// Second session also becomes default (not only when empty)
-	_, _ = m.ConnectLocal("second")
-	if m.GetDefaultName() != "second" {
-		t.Errorf("Default = %s, want second (new session should always become default)", m.GetDefaultName())
-	}
-}
-
-func TestListReturnsStableNameOrder(t *testing.T) {
-	m := NewManager()
-	for _, name := range []string{"zeta", "alpha", "middle"} {
-		if _, err := m.ConnectLocal(name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got := m.List()
-	for i, want := range []string{"alpha", "middle", "zeta"} {
-		if got[i].GetName() != want {
-			t.Fatalf("List()[%d] = %q, want %q", i, got[i].GetName(), want)
-		}
-	}
-}
-
-func TestKill(t *testing.T) {
-	m := NewManager()
-	_, _ = m.ConnectLocal("local")
-
-	err := m.Kill("local")
-	if err != nil {
-		t.Fatalf("Kill failed: %v", err)
-	}
-
-	sessions := m.List()
-	if len(sessions) != 0 {
-		t.Errorf("expected empty sessions after kill, got %d", len(sessions))
-	}
-	if m.GetDefaultName() != "" {
-		t.Errorf("default should be empty after kill")
+	if err := m.EnsureConnected("unknown", "", ""); err == nil {
+		t.Fatal("missing session connected")
 	}
 }
 
@@ -206,5 +132,57 @@ func TestOfflineReconnectUsesRequestedTimeout(t *testing.T) {
 	}
 	if got != 3*time.Second {
 		t.Fatalf("timeout = %v, want 3s", got)
+	}
+}
+
+func TestStaleRegistrationCannotAffectReplacement(t *testing.T) {
+	m := NewManager()
+	m.RegisterOfflineSession("dev", "u", "one", 22, "", time.Now())
+	first, _ := m.Get("dev")
+	if err := m.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	m.RegisterOfflineSession("dev", "u", "two", 22, "", time.Now())
+	second, _ := m.Get("dev")
+	if first.ID == "" || first.ID == second.ID {
+		t.Fatal("missing generation")
+	}
+	if _, err := m.Resolve("dev", first.ID); err == nil {
+		t.Fatal("stale request accepted")
+	}
+	if err := m.Remove(first); err == nil {
+		t.Fatal("stale kill removed replacement")
+	}
+	if err := m.Refresh(first, nil); err == nil {
+		t.Fatal("stale health probe accepted")
+	}
+	if current, err := m.Resolve("dev", second.ID); err != nil || current != second || current.Host != "two" {
+		t.Fatal(current, err)
+	}
+}
+
+func TestFailedDialAfterReplacement(t *testing.T) {
+	m := NewManager()
+	started, release := make(chan struct{}), make(chan struct{})
+	m.SetConnectFuncWithTimeout(func(string, string, int, sshclient.AuthConfig, time.Duration) (*sshclient.Client, error) {
+		close(started)
+		<-release
+		return nil, errors.New("dial ended")
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = m.ConnectSSHWithTimeout("dev", "u", "one", 22, "", "", 1)
+	}()
+	<-started
+	first, _ := m.Get("dev")
+	if err := m.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	m.RegisterOfflineSession("dev", "u", "two", 22, "", time.Now())
+	close(release)
+	<-done
+	if current, err := m.Get("dev"); err != nil || current.Host != "two" {
+		t.Fatal(current, err)
 	}
 }

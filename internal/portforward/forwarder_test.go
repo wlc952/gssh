@@ -2,6 +2,7 @@ package portforward
 
 import (
 	"fmt"
+	"gssh/internal/session"
 	"net"
 	"sync"
 	"testing"
@@ -230,5 +231,32 @@ func TestServiceCloseRejectsEmptyAndUnknownID(t *testing.T) {
 	}
 	if err := svc.Close("ffff"); err == nil {
 		t.Fatal("expected error for unknown ID")
+	}
+}
+
+func TestCloseSessionDoesNotCloseReplacement(t *testing.T) {
+	first := &session.SSHSession{Name: "same"}
+	next := &session.SSHSession{Name: "same"}
+	svc := NewService(session.NewManager())
+	for _, s := range []*session.SSHSession{first, next} {
+		f, err := NewForwarder(nil, "local", 0, 80, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.owner = s
+		svc.forwards[f.ID] = f
+	}
+	svc.CloseSession(first)
+	if len(svc.List()) != 1 {
+		t.Fatal("incorrect listener count")
+	}
+	for _, f := range svc.forwards {
+		if f.owner != next {
+			t.Fatal("wrong listener survived")
+		}
+	}
+	svc.CloseSession(nil)
+	if len(svc.List()) != 0 {
+		t.Fatal("listener leak")
 	}
 }

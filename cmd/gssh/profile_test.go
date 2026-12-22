@@ -1,8 +1,9 @@
 package main
 
 import (
-	"gssh/internal/socketpath"
 	"testing"
+
+	"gssh/internal/socketpath"
 )
 
 func TestProfiles(t *testing.T) {

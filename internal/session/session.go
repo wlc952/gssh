@@ -2,11 +2,11 @@ package session
 
 import (
 	"fmt"
-	"os/user"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 	sshclient "gssh/internal/ssh"
 )
@@ -22,21 +22,9 @@ const (
 	StatusConnecting   Status = "connecting"
 )
 
-// Session is the common interface for both SSH and local sessions.
-type Session interface {
-	GetName() string
-	GetType() string // "ssh" or "local"
-	GetHost() string
-	GetUser() string
-	GetStatus() Status
-	SetStatus(Status)
-	Close() error
-	IsLocal() bool
-	GetCreatedAt() time.Time
-}
-
 // SSHSession represents a remote SSH session.
 type SSHSession struct {
+	ID        string // immutable registration identity, renewed on name reuse
 	Name      string
 	Host      string
 	User      string
@@ -52,13 +40,6 @@ type SSHSession struct {
 	// so concurrent reconnect attempts cannot double-dial and leak a client.
 	reconnMu sync.Mutex
 }
-
-func (s *SSHSession) GetName() string         { return s.Name }
-func (s *SSHSession) GetType() string         { return "ssh" }
-func (s *SSHSession) GetHost() string         { return s.Host }
-func (s *SSHSession) GetUser() string         { return s.User }
-func (s *SSHSession) IsLocal() bool           { return false }
-func (s *SSHSession) GetCreatedAt() time.Time { return s.CreatedAt }
 
 func (s *SSHSession) GetStatus() Status {
 	s.mu.RLock()
@@ -123,13 +104,6 @@ func (s *SSHSession) GetClient() *sshclient.Client {
 	return s.Client
 }
 
-// SetClient sets the SSH client (for reconnect monitor).
-func (s *SSHSession) SetClient(client *sshclient.Client) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.Client = client
-}
-
 // AwaitClient blocks until the session is connected and returns its SSH
 // client. Terminal states (offline/disconnected) return an error immediately;
 // in-flight states (connecting/reconnecting) are awaited up to timeout.
@@ -170,57 +144,20 @@ func (s *SSHSession) AwaitClientCancelable(timeout time.Duration, cancel <-chan 
 	}
 }
 
-// LocalSession represents a local execution session.
-type LocalSession struct {
-	Name      string
-	Host      string // always "local"
-	User      string // current OS user
-	Status    Status // always "connected"
-	CreatedAt time.Time
-	mu        sync.RWMutex
-}
-
-func (s *LocalSession) GetName() string         { return s.Name }
-func (s *LocalSession) GetType() string         { return "local" }
-func (s *LocalSession) GetHost() string         { return s.Host }
-func (s *LocalSession) GetUser() string         { return s.User }
-func (s *LocalSession) IsLocal() bool           { return true }
-func (s *LocalSession) GetCreatedAt() time.Time { return s.CreatedAt }
-
-func (s *LocalSession) GetStatus() Status {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.Status
-}
-
-func (s *LocalSession) SetStatus(st Status) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.Status = st
-}
-
-func (s *LocalSession) Close() error {
-	s.mu.Lock()
-	s.Status = StatusDisconnected
-	s.mu.Unlock()
-	return nil // local sessions have nothing to close
-}
-
 // --- Manager ---
 
-// Manager manages named sessions (both SSH and local).
+// Manager manages explicitly named SSH sessions.
 type Manager struct {
-	sessions    map[string]Session // keyed by Name
-	defaultName string             // default session name
-	mu          sync.RWMutex
-	// connect dials SSH connections; replaceable in tests via SetConnectFunc.
+	sessions map[string]*SSHSession // keyed by Name
+	mu       sync.RWMutex
+	// connect dials SSH connections; replaceable in tests via SetConnectFuncWithTimeout.
 	connect func(user, host string, port int, auth sshclient.AuthConfig, timeout time.Duration) (*sshclient.Client, error)
 }
 
 // NewManager creates a new session manager.
 func NewManager() *Manager {
 	return &Manager{
-		sessions: make(map[string]Session),
+		sessions: make(map[string]*SSHSession),
 		connect: func(user, host string, port int, auth sshclient.AuthConfig, timeout time.Duration) (*sshclient.Client, error) {
 			return sshclient.ConnectWithTimeout(user, host, port, auth, timeout)
 		},
@@ -250,13 +187,11 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 	m.mu.Lock()
 
 	// Check if session already exists with the same name
-	if existing, ok := m.sessions[name]; ok {
-		if sshSess, ok := existing.(*SSHSession); ok &&
-			sshSess.Host == host && sshSess.User == user && sshSess.Port == port && sshSess.ProxyJump == jump {
+	if sshSess, ok := m.sessions[name]; ok {
+		if sshSess.Host == host && sshSess.User == user && sshSess.Port == port && sshSess.ProxyJump == jump {
 			status := sshSess.GetStatus()
 			switch status {
 			case StatusConnected:
-				m.defaultName = name
 				m.mu.Unlock()
 				return sshSess, nil
 
@@ -264,7 +199,6 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 				// A connect/reconnect dial is already in flight (e.g. a
 				// concurrent shorthand exec or the reconnect monitor).
 				// Wait for its outcome instead of double-dialing.
-				m.defaultName = name
 				m.mu.Unlock()
 				if _, err := sshSess.AwaitClient(awaitTimeout); err != nil {
 					return nil, err
@@ -274,7 +208,6 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 
 			// Existing session is offline — reconnect it. Caller's
 			// credentials win; otherwise keep the stored ones.
-			m.defaultName = name
 			m.mu.Unlock()
 			if password != "" {
 				sshSess.SetPassword(password)
@@ -282,7 +215,7 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 			if keyPath != "" {
 				sshSess.SetKeyPath(keyPath)
 			}
-			if err := m.reconnectSSHWithTimeout(sshSess, timeoutSeconds); err != nil {
+			if err := m.dialAgain(sshSess, timeoutSeconds, nil); err != nil {
 				return nil, err
 			}
 			return sshSess, nil
@@ -294,6 +227,7 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 
 	// Create new session
 	sess := &SSHSession{
+		ID:        uuid.NewString(),
 		Name:      name,
 		Host:      host,
 		User:      user,
@@ -306,7 +240,6 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 	}
 
 	m.sessions[name] = sess
-	m.defaultName = name
 	m.mu.Unlock()
 
 	// Connect outside of Manager lock
@@ -315,9 +248,8 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 		// Wake AwaitClient waiters before removing the session.
 		sess.SetStatus(StatusOffline)
 		m.mu.Lock()
-		delete(m.sessions, name)
-		if m.defaultName == name {
-			m.defaultName = ""
+		if m.sessions[name] == sess {
+			delete(m.sessions, name)
 		}
 		m.mu.Unlock()
 		return nil, err
@@ -337,103 +269,38 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 	return sess, nil
 }
 
-// ConnectLocal creates a local session. Only one local session exists at a time.
-func (m *Manager) ConnectLocal(name string) (*LocalSession, error) {
-	if name == "" {
-		name = "local"
+// Remove closes a session's SSH connection and removes it from the registry.
+func (m *Manager) Remove(target *SSHSession) error {
+	if target == nil || target.Name == "" {
+		return fmt.Errorf("session name required")
 	}
-
-	m.mu.Lock()
-	// If local session already exists, return it
-	if existing, ok := m.sessions[name]; ok {
-		if localSess, ok := existing.(*LocalSession); ok {
-			m.defaultName = name
-			m.mu.Unlock()
-			return localSess, nil
-		}
-		m.mu.Unlock()
-		return nil, fmt.Errorf("session name '%s' already exists for an SSH session", name)
-	}
-
-	user, _ := osUser()
-	sess := &LocalSession{
-		Name:      name,
-		Host:      "local",
-		User:      user,
-		Status:    StatusConnected,
-		CreatedAt: time.Now(),
-	}
-
-	m.sessions[name] = sess
-	m.defaultName = name
-	m.mu.Unlock()
-
-	return sess, nil
-}
-
-// Kill closes a session's SSH connection and removes it from the registry.
-func (m *Manager) Kill(name string) error {
-	if name == "" {
-		m.mu.RLock()
-		name = m.defaultName
-		m.mu.RUnlock()
-	}
-
+	name := target.Name
 	m.mu.Lock()
 	sess, ok := m.sessions[name]
-	if !ok {
+	if !ok || sess != target {
 		m.mu.Unlock()
 		return fmt.Errorf("session not found")
 	}
 
 	delete(m.sessions, name)
-	if m.defaultName == name {
-		m.defaultName = ""
-	}
 	m.mu.Unlock()
 
 	return sess.Close()
 }
 
 // List returns all sessions.
-func (m *Manager) List() []Session {
+func (m *Manager) List() []*SSHSession {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	result := make([]Session, 0, len(m.sessions))
+	result := make([]*SSHSession, 0, len(m.sessions))
 	for _, s := range m.sessions {
 		result = append(result, s)
 	}
 	// Map iteration order is deliberately randomized. Stable ordering makes
 	// `gssh list` readable and keeps JSON output deterministic for agents.
-	sort.Slice(result, func(i, j int) bool { return result[i].GetName() < result[j].GetName() })
+	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result
-}
-
-// Use sets the default session and reconnects if necessary.
-func (m *Manager) Use(name, password, keyPath string) error {
-	if name == "" {
-		name = m.GetDefaultName()
-	}
-
-	m.mu.RLock()
-	sess, ok := m.sessions[name]
-	m.mu.RUnlock()
-
-	if !ok {
-		return fmt.Errorf("session not found")
-	}
-
-	if err := m.EnsureConnected(name, password, keyPath); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.sessions[name] != sess {
-		return fmt.Errorf("session changed during reconnect")
-	}
-	m.defaultName = name
-	return nil
 }
 
 // EnsureConnected never switches the session used by another client.
@@ -445,36 +312,34 @@ func (m *Manager) EnsureConnected(name, password, keyPath string) error {
 	if err != nil {
 		return err
 	}
-	if sess.IsLocal() {
-		return nil
-	}
-
-	sshSess := sess.(*SSHSession)
-	status := sshSess.GetStatus()
+	status := sess.GetStatus()
 
 	switch status {
 	case StatusConnected:
 		return nil
 	case StatusConnecting, StatusReconnecting:
-		_, err := sshSess.AwaitClient(awaitTimeout)
+		_, err := sess.AwaitClient(awaitTimeout)
 		return err
 	case StatusOffline, StatusDisconnected:
 		if password != "" {
-			sshSess.SetPassword(password)
+			sess.SetPassword(password)
 		}
 		if keyPath != "" {
-			sshSess.SetKeyPath(keyPath)
+			sess.SetKeyPath(keyPath)
 		}
-		return m.reconnectSSH(sshSess)
+		return m.dialAgain(sess, 0, nil)
 	default:
 		return fmt.Errorf("unexpected session status: %s", status)
 	}
 }
 
 // Get returns a session by name.
-func (m *Manager) Get(name string) (Session, error) {
+func (m *Manager) Get(name string) (*SSHSession, error) { return m.Resolve(name, "") }
+
+// Resolve optionally pins a two-request operation to the same registration.
+func (m *Manager) Resolve(name, id string) (*SSHSession, error) {
 	if name == "" {
-		name = m.GetDefaultName()
+		return nil, fmt.Errorf("session name required")
 	}
 
 	m.mu.RLock()
@@ -484,25 +349,17 @@ func (m *Manager) Get(name string) (Session, error) {
 	if !ok {
 		return nil, fmt.Errorf("session not found")
 	}
+	if id != "" && sess.ID != id {
+		return nil, fmt.Errorf("session %q was replaced, command not dispatched", name)
+	}
 	return sess, nil
-}
-
-// GetDefaultName returns the default session name.
-func (m *Manager) GetDefaultName() string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.defaultName
 }
 
 // KillAll closes all sessions (for graceful shutdown).
 func (m *Manager) KillAll() {
 	m.mu.Lock()
-	sessions := make(map[string]Session)
-	for k, v := range m.sessions {
-		sessions[k] = v
-	}
-	m.sessions = make(map[string]Session)
-	m.defaultName = ""
+	sessions := m.sessions
+	m.sessions = make(map[string]*SSHSession)
 	m.mu.Unlock()
 
 	for _, s := range sessions {
@@ -517,6 +374,7 @@ func (m *Manager) RegisterOfflineSession(name, user, host string, port int, keyP
 		jump = proxyJump[0]
 	}
 	sess := &SSHSession{
+		ID:        uuid.NewString(),
 		Name:      name,
 		Host:      host,
 		User:      user,
@@ -532,47 +390,44 @@ func (m *Manager) RegisterOfflineSession(name, user, host string, port int, keyP
 	m.mu.Unlock()
 }
 
-// Reconnect restores an offline/disconnected SSH session using its stored
-// credentials without changing the default session. Used at daemon startup to
-// auto-reconnect key-based sessions restored from persisted state.
+// Reconnect restores an offline registration after startup.
 func (m *Manager) Reconnect(name string) (*SSHSession, error) {
-	m.mu.RLock()
-	sess, ok := m.sessions[name]
-	m.mu.RUnlock()
-
-	if !ok {
-		return nil, fmt.Errorf("session not found")
-	}
-	if sess.IsLocal() {
-		return nil, fmt.Errorf("session %q is not an SSH session", name)
-	}
-
-	sshSess := sess.(*SSHSession)
-	if err := m.reconnectSSH(sshSess); err != nil {
+	sess, err := m.Get(name)
+	if err != nil {
 		return nil, err
 	}
-	return sshSess, nil
+	return sess, m.dialAgain(sess, 0, nil)
 }
 
-// --- Internal helpers ---
-
-func (m *Manager) reconnectSSH(sess *SSHSession) error {
-	return m.reconnectSSHWithTimeout(sess, 0)
+// Refresh checks the identity of both the session and the transport that
+// failed its keepalive. A delayed probe must never close a newer connection.
+func (m *Manager) Refresh(sess *SSHSession, previous *sshclient.Client) error {
+	return m.dialAgain(sess, 0, previous)
 }
 
-// reconnectSSHWithTimeout restores a session using the requested SSH
-// connection/handshake timeout. A zero timeout uses the SSH client's default.
-func (m *Manager) reconnectSSHWithTimeout(sess *SSHSession, timeoutSeconds int) error {
+func (m *Manager) dialAgain(sess *SSHSession, timeoutSeconds int, previous *sshclient.Client) error {
 	// Serialize reconnect attempts: without this, two concurrent paths
-	// (restore goroutine, monitor, use, connect-dedup) could both dial and
+	// (restore goroutine, monitor, reconnect, connect-dedup) could both dial and
 	// the loser's client would be overwritten and leaked.
 	sess.reconnMu.Lock()
 	defer sess.reconnMu.Unlock()
 
-	sess.SetStatus(StatusReconnecting)
-
-	// Close existing connection if any
+	m.mu.RLock()
+	registered := m.sessions[sess.Name] == sess
+	m.mu.RUnlock()
+	if !registered {
+		return fmt.Errorf("session removed before reconnect")
+	}
 	sess.mu.Lock()
+	if sess.Status == StatusDisconnected {
+		sess.mu.Unlock()
+		return fmt.Errorf("session disconnected")
+	}
+	if sess.Status == StatusConnected && (previous == nil || sess.Client != previous) {
+		sess.mu.Unlock()
+		return nil
+	}
+	sess.Status = StatusReconnecting
 	oldClient := sess.Client
 	sess.Client = nil
 	sess.mu.Unlock()
@@ -615,16 +470,5 @@ func (m *Manager) reconnectSSHWithTimeout(sess *SSHSession, timeoutSeconds int) 
 	sess.Status = StatusConnected
 	sess.mu.Unlock()
 
-	// Note: the default session is set by the caller (Use). Reconnect used
-	// during state restore must not steal the default.
 	return nil
-}
-
-func osUser() (string, error) {
-	// Get current OS username
-	u, err := user.Current()
-	if err != nil {
-		return "unknown", err
-	}
-	return u.Username, nil
 }

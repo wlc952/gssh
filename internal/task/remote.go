@@ -3,7 +3,6 @@ package task
 import (
 	"context"
 	"errors"
-
 	"log"
 	"os"
 	"time"
@@ -40,7 +39,7 @@ func (m *Manager) Resume(sessions *session.Manager, watch func(*session.SSHSessi
 		}
 		if r.Auto {
 			if target, err := sessions.Get(name); err == nil && r.Matches(target) {
-				watch(target.(*session.SSHSession))
+				watch(target)
 			}
 		}
 		j.changed = make(chan struct{})
@@ -73,7 +72,7 @@ func (j *Job) reopen() error {
 	return err
 }
 
-func (m *Manager) launch(ctx context.Context, j *Job, target session.Session, p protocol.ExecParams) {
+func (m *Manager) launch(ctx context.Context, j *Job, target *session.SSHSession, p protocol.ExecParams) {
 	j.mu.Lock()
 	ref := *j.remote
 	j.mu.Unlock()

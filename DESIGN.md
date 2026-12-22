@@ -6,7 +6,7 @@ The CLI submits a command to a local daemon and reads task state or output. An S
 
 The CLI checks the Unix socket owner, permissions and peer credentials on supported platforms. The daemon acquires an exclusive file lock before replacing a stale socket or recovering task state. Startup and shutdown serialize access to the listener and task manager. A custom socket gets a separate task directory. Session snapshots, audit files and daemon logs are also isolated by endpoint.
 
-Each connection carries an optional revision handshake followed by one operation. The imsg header contains a version byte, a two-byte type and a four-byte big-endian length. The JSON payload has a 4 MiB ceiling. Commands use new request numbers so older daemons reject unfamiliar execution modes.
+Each connection carries a revision handshake followed by one operation, except for a standalone stop request during upgrades. The imsg header contains a version byte, a two-byte type and a four-byte big-endian length. The JSON payload has a 4 MiB ceiling. Commands use new request numbers so older daemons reject unfamiliar execution modes.
 
 | Request | Reply |
 | --- | --- |
@@ -17,6 +17,9 @@ Each connection carries an optional revision handshake followed by one operation
 | MsgForget (28) | Confirmation of deletion for a terminal job |
 | MsgCancel (22) | Cancellation request accepted, final state still pending |
 | MsgTaskList (23) | Active commands and transfers, optionally completed commands |
+| MsgHello (29) | Protocol revision |
+| MsgPrune (30) | Remote cleanup preview or per-job results |
+| MsgReconnectSession (31) | Explicit SSH reconnection acknowledgement |
 
 A live sequence contains zero or more MsgPage frames followed by MsgResult or MsgError. Page bytes travel as base64 in JSON. The CLI writes raw bytes for streaming or renders UTF-8 text in JSON results. An offset can split a UTF-8 character. Use raw output for byte-exact processing. Ordering is preserved within each stream. The JSON fields do not encode interleaving between streams.
 
@@ -24,7 +27,7 @@ The client uses an independent connection deadline and no implicit ten-second co
 
 ## State and recovery
 
-The server resolves a session once before submission. A concurrent change of default session cannot redirect an accepted command. The task manager reserves an ID by creating a private directory named after the hex-encoded ID. An exclusive reservation and a metadata snapshot precede dispatch. ID collisions are rejected even after completion and restart. Only explicit deletion releases an ID. This protects clients that use stable IDs while the record exists. It does not provide exactly-once execution across machines.
+SSH operations require an explicit target. Connecting returns a registration UUID. Shorthand execution, batch jobs and workspace transfers carry it on the subsequent request. A replacement session under the same name fails the identity check. A named profile has its own socket, state directory and task namespace. The task manager reserves an ID by creating a private directory named after the hex-encoded ID. An exclusive reservation and a metadata snapshot precede dispatch. ID collisions are rejected even after completion and restart. Only explicit deletion releases an ID. This protects clients that use stable IDs while the record exists. It does not provide exactly-once execution across machines.
 
 Each job owns its cancellation context, metadata, output and notifications. The manager lock protects the registry. A job mutex protects writes, snapshots and transitions. Output readers get a page and its corresponding change channel under the same job lock. They release it before socket writes. Slow readers can fall behind retention and receive an expired-offset error. A reader never holds a lock while waiting for the process to exit.
 

@@ -20,6 +20,7 @@ import (
 
 // Forwarder handles SSH port forwarding for a single forward entry.
 type Forwarder struct {
+	owner      *session.SSHSession
 	ID         string
 	Session    string // session name
 	Type       string // "local" or "remote"
@@ -390,12 +391,7 @@ func (s *Service) Add(sessionName, forwardType string, localPort, remotePort int
 		return nil, err
 	}
 
-	if sess.IsLocal() {
-		return nil, fmt.Errorf("port forwarding not available for local sessions")
-	}
-
-	sshSess := sess.(*session.SSHSession)
-	sshClient, err := sshSess.AwaitClient(sessionReadyTimeout)
+	sshClient, err := sess.AwaitClient(sessionReadyTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -405,9 +401,15 @@ func (s *Service) Add(sessionName, forwardType string, localPort, remotePort int
 		return nil, err
 	}
 
-	forwarder.Session = sess.GetName()
+	forwarder.Session = sess.Name
+	forwarder.owner = sess
 
 	s.mu.Lock()
+	if _, err := s.sessions.Resolve(sess.Name, sess.ID); err != nil {
+		s.mu.Unlock()
+		forwarder.Close()
+		return nil, err
+	}
 	s.forwards[forwarder.ID] = forwarder
 	s.mu.Unlock()
 
@@ -487,13 +489,30 @@ func (s *Service) Close(forwardID string) error {
 }
 
 // RestartAll restarts all forwards belonging to a session after reconnect.
-func (s *Service) RestartAll(sessionName string, sshClient *ssh.Client) {
+func (s *Service) RestartAll(owner *session.SSHSession, sshClient *ssh.Client) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	for _, f := range s.forwards {
-		if f.Session == sessionName {
+		if f.owner == owner {
 			f.Restart(sshClient)
 		}
+	}
+}
+
+// CloseSession detaches listeners before closing them outside the registry
+// lock. A later registration with the same name has a different owner.
+func (s *Service) CloseSession(owner *session.SSHSession) {
+	s.mu.Lock()
+	var closing []*Forwarder
+	for id, f := range s.forwards {
+		if owner == nil || f.owner == owner {
+			delete(s.forwards, id)
+			closing = append(closing, f)
+		}
+	}
+	s.mu.Unlock()
+	for _, f := range closing {
+		f.Close()
 	}
 }

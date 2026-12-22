@@ -44,7 +44,14 @@ func readLimits() (*limits, error) {
 			values[i].value = n
 		}
 	}
-	return &limits{remoteBytes: values[4].value << 20, remoteAge: time.Duration(values[5].value) * 24 * time.Hour, archiveAge: time.Duration(values[3].value) * 24 * time.Hour, running: int(values[0].value), budget: values[1].value << 20, age: time.Duration(values[2].value) * 24 * time.Hour}, nil
+	return &limits{
+		running:     int(values[0].value),
+		budget:      values[1].value << 20,
+		age:         time.Duration(values[2].value) * 24 * time.Hour,
+		archiveAge:  time.Duration(values[3].value) * 24 * time.Hour,
+		remoteBytes: values[4].value << 20,
+		remoteAge:   time.Duration(values[5].value) * 24 * time.Hour,
+	}, nil
 }
 
 func (l *limits) reserve(n int64) bool {
