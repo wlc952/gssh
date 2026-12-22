@@ -141,6 +141,7 @@ func (s *Server) startListening() (net.Listener, error) {
 	}
 	s.listener, s.jobs, s.storeLock = listener, jobs, lock
 	s.restoreState()
+	s.jobs.Resume(s.sessions, s.reconnect.Watch)
 	return listener, nil
 }
 
@@ -406,7 +407,7 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 			return nil, err
 		}
 		if msg.Type == protocol.MsgForget {
-			if err := s.jobs.Forget(q.TaskID); err != nil {
+			if err := s.jobs.Delete(q.TaskID, q.LocalOnly); err != nil {
 				return nil, err
 			}
 			return result(map[string]string{"task_id": q.TaskID, "status": "forgotten"})

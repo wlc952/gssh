@@ -63,4 +63,4 @@ gssh sync --timeout 300 --task-id upload-104 ./dist dev:/srv/project/dist
 
 ## 使用边界
 
-交互式 shell、需要 PTY 的程序或依赖复杂 OpenSSH 配置时直接使用 ssh。需要在本机 daemon 消失后仍能接管远端进程时，应采用远端作业系统或终端管理工具。gssh 的后台任务由本机 daemon 管理，历史记录能恢复到最近一次持久化状态。
+交互式 shell、需要 PTY 的程序或依赖复杂 OpenSSH 配置时直接使用 ssh。需要在本机 daemon 消失后仍能接管远端进程时，可以使用 `--persist`，适合需要独立运行且输出量可控的 SSH 命令。普通 `--detach` 后台任务由本机 daemon 管理，历史记录能恢复到最近一次持久化状态。

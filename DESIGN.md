@@ -63,3 +63,9 @@ See [README.md](README.md) for usage and [SCENARIOS.md](SCENARIOS.md) for client
 ## Resource policy
 
 Clients negotiate an RPC revision before sending a command on the same socket. An incompatible daemon can still receive a stop request. Foreground private output uses a bounded in-memory ring accessible only to the submitting request. The manager accounts for local log records including headers, rejects excess concurrency, and evicts old terminal output without freeing task identities. See README for defaults.
+
+## Independent remote jobs
+
+Explicit persistent mode uses a UUID directory under the remote user's home and an independent Bash supervisor launched via nohup and setsid. The supervisor owns one job group, its output files, a cancellation marker and an atomically published result. The daemon never kills a PID obtained from a remote file. It verifies the stored SSH destination before each operation. Only submission carries a command. Subsequent operations read the two streams from independent byte cursors in bounded pages or request cancellation. The remote files persist until cleanup.
+
+A local checkpoint saves the destination, UUID, cancellation request and cursors alongside metadata. Recovery resumes polling without resubmitting the command. An inconsistent partial cache is rebuilt from the original remote files. The local shutdown context terminates polling only. Missing supervision without an exit record yields an unknown outcome. Connectivity failures leave synchronization pending. Ordinary detached jobs still follow the local daemon lifetime.

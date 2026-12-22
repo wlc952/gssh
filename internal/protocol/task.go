@@ -61,6 +61,7 @@ func (o OutputOptions) Validate() error {
 }
 
 type ExecParams struct {
+	Persist bool   `json:"persist,omitempty"`
 	NoLog   bool   `json:"no_log,omitempty"`
 	TaskID  string `json:"task_id"`
 	Name    string `json:"name,omitempty"`
@@ -75,9 +76,10 @@ type ExecParams struct {
 }
 
 type TaskQuery struct {
-	TaskID  string `json:"task_id"`
-	Timeout int    `json:"timeout,omitempty"`
-	Follow  bool   `json:"follow,omitempty"`
+	LocalOnly bool   `json:"local_only,omitempty"`
+	TaskID    string `json:"task_id"`
+	Timeout   int    `json:"timeout,omitempty"`
+	Follow    bool   `json:"follow,omitempty"`
 	OutputOptions
 }
 
@@ -89,6 +91,8 @@ type ListTasks struct {
 // ExecutionStarted is tri-state. A missing SSH acknowledgement must not
 // be mistaken for confirmation that the command never ran.
 type TaskInfo struct {
+	Persist          bool          `json:"persist,omitempty"`
+	SyncPending      bool          `json:"sync_pending,omitempty"`
 	DurationMS       int64         `json:"duration_ms"`
 	NoLog            bool          `json:"no_log,omitempty"`
 	TaskID           string        `json:"task_id"`

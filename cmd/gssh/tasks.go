@@ -120,6 +120,9 @@ func handleExecution(mode, dest string, args []string) error {
 		fs.StringVar(&p.TaskID, "task-id", "", "Stable user-provided task ID")
 		fs.StringVar(&p.Cwd, "cwd", "", "Working directory")
 		fs.IntVar(&p.Timeout, "t", 0, "Command timeout in seconds")
+		if !p.Local {
+			fs.BoolVar(&p.Persist, "persist", false, "Keep running independently on the remote host")
+		}
 		fs.BoolVar(&p.NoLog, "no-log", false, "Return one foreground result without retaining output")
 		fs.BoolVar(&p.Detach, "detach", false, "Submit a background task")
 		fs.BoolVar(&p.Stream, "stream", false, "Stream raw output")
@@ -144,6 +147,12 @@ func handleExecution(mode, dest string, args []string) error {
 	if !connectOnly {
 		if fs.NArg() == 0 || joinCommandArgs(fs.Args()) == "" {
 			return fmt.Errorf("command required")
+		}
+		if p.Persist {
+			if stdin || file != "" {
+				return fmt.Errorf("--persist does not accept command stdin")
+			}
+			p.Detach = true
 		}
 		if p.NoLog && (p.Detach || p.Stream) {
 			return fmt.Errorf("--no-log requires a foreground result")
@@ -176,7 +185,7 @@ func handleExecution(mode, dest string, args []string) error {
 				return err
 			}
 		}
-	} else if p.Detach || p.Stream || p.TaskID != "" {
+	} else if p.Persist || p.Detach || p.Stream || p.TaskID != "" {
 		return fmt.Errorf("command required")
 	}
 	if dest != "" {
@@ -204,11 +213,21 @@ func handleExecution(mode, dest string, args []string) error {
 		p.Stream = true
 	}
 	if p.Detach {
-		data, err := sendRequest(protocol.MsgSubmit, p)
+		data, err := sendRequestWithTimeout(protocol.MsgSubmit, p, connectRPCTimeout)
 		if err != nil {
 			return submissionError(err, p)
 		}
-		return printJSON(json.RawMessage(data))
+		if err := printJSON(json.RawMessage(data)); err != nil {
+			return err
+		}
+		var info protocol.TaskInfo
+		if err := json.Unmarshal(data, &info); err != nil {
+			return err
+		}
+		if p.Persist && info.ExecutionStarted == nil || info.SafeToRetry {
+			return exitStatus(125)
+		}
+		return nil
 	}
 	page, err := requestPage(protocol.MsgSubmit, p, p.Stream, transferRPCDeadline(p.Timeout))
 	if err != nil {
@@ -255,6 +274,9 @@ func handleTask(mode string, args []string) error {
 	var p protocol.TaskQuery
 	var raw bool
 	fs.Bool("json", false, "JSON output (default)")
+	if mode == "forget" {
+		fs.BoolVar(&p.LocalOnly, "local-only", false, "Keep remote files")
+	}
 	if mode == "logs" || mode == "wait" {
 		outputFlags(fs, &p.OutputOptions)
 		fs.BoolVar(&raw, "raw", false, "Raw output")
@@ -296,7 +318,7 @@ func handleTask(mode string, args []string) error {
 		}
 		return showPage(page, raw || p.Follow, mode == "wait")
 	}
-	data, err := sendRequest(method, p)
+	data, err := sendRequestWithTimeout(method, p, connectRPCTimeout)
 	if err != nil {
 		return err
 	}

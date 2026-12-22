@@ -118,7 +118,7 @@ gssh batch -f hosts.txt --parallel 4 -t 30 --tail 20 -- 'uname -a'
 
 ## 存储和升级
 
-daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消运行中的命令并保存会话。正常停止后可以查询历史。daemon 崩溃后，缺少结束记录的任务会在重启时标为 `unknown`。无法接管失联的远端进程，远程取消也无法保证其所有子进程都已退出。
+daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消运行中的命令并保存会话。正常停止后可以查询历史。daemon 崩溃后，缺少结束记录的普通任务会在重启时标为 `unknown`。普通模式无法接管失联的远端进程，远程取消也无法保证其所有子进程都已退出。
 
 默认任务目录为 `~/.gssh/tasks`，自定义 `-S socket` 使用按路径区分的任务目录。任务文件权限为 0600，目录为 0700。每个任务按 1 MiB 输出分段，最多保留 32 段，另有帧头开销。命令元数据保留到主动删除，可用 `forget` 清理。命令元数据和执行审计省略原始命令、环境变量及输入。**命令打印的内容会留在本地日志中，包括命令主动输出的秘密。** SSH 密码不持久化，重启后密码会话需重新认证。
 
@@ -149,3 +149,21 @@ daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消运行�
 | GSSH_LOG_DAYS | 7 | 完成任务的输出保留天数 |
 
 启动时及每小时清理到期输出。超过配额的 75% 时也会在下一次提交前从最早完成的任务开始清理。活动任务不会被自动清理，达到硬上限后继续执行并在结果里标明 `log_error`。自动清理保留任务 ID 和结果状态。
+
+## 远端持久任务
+
+本地电脑可能断网、休眠或关机时，可以显式选择 `--persist`。它隐含后台执行，要求远端有 Bash、nohup、setsid、wc、tail、head、mv 和可写的 HOME。可在 Android 的 Termux 或 Linux 上使用。普通 `--detach` 仍由本地 daemon 托管。
+
+```sh
+gssh dev --persist --task-id build-105 --cwd /srv/project -t 3600 'make -j4'
+# 等 execution_started 为 true 后，即可离开本地终端
+gssh task build-105
+gssh wait build-105 -t 60
+gssh logs build-105 --tail 20
+gssh forget build-105
+```
+
+- 远端 Bash 进程负责执行、计时、响应取消并原子写入退出记录。终止本地 daemon 只停止同步。远端重启、系统清理后台进程或磁盘故障仍可能导致结果未知。请保留本机的任务目录，换电脑或删除记录后无法凭 ID 找回。
+- 每次重启后，daemon 从上一次读取位置同步两个输出流。状态为 `running` 且 `sync_pending: true` 表示最近无法确认远端状态。需要密码时请重新连接原会话。取消请求也会等到恢复通信后才送达。建议使用 `wait -t` 定期检查。
+- 远端输出保存在专用的 `~/.gssh-job-<UUID>` 私有目录。**远端日志会一直增长，不受本地配额限制。** 推荐设置执行时限并及时执行 `forget`，它会在退出记录存在时清理两端。只删除本地记录可以加 `--local-only`，此后需自行管理远端文件。持久模式不支持标准输入、前台流式模式或 `--no-log`。
+- `python3 scripts/persist_test.py host-a host-b` 在指定的测试主机启动短任务，强制退出隔离的本地 daemon，再检查恢复、取消、超时和清理。

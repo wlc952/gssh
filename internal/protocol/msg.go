@@ -1,6 +1,6 @@
 package protocol
 
-const Revision = 5
+const Revision = 6
 const MsgHello uint16 = 29
 const Incompatible = -32008
 

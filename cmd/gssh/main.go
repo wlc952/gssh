@@ -15,7 +15,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v0.5.0"
+	version    = "v0.6.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -172,7 +172,7 @@ func printUsage() {
   gssh logs ID [--tail N | --offset N] [--max-output 64K] [--raw | --follow]
   gssh wait ID [-t seconds] [--tail N] [--max-output 64K] [--raw]
   gssh cancel ID                         Request cancellation
-  gssh forget ID                         Delete a finished command and logs
+  gssh forget ID [--local-only]          Delete finished task and logs
 
   gssh local [-n name] | list [--json] | use name | kill name
   gssh scp|sync [-t seconds] [--task-id ID] source destination
@@ -184,6 +184,7 @@ func printUsage() {
 
 Execution flags
   --no-log                 Return a bounded foreground result without saving output
+  --persist                Start an independent remote job (SSH only)
   --detach                 Submit and return a task ID immediately
   --task-id ID             Reserve a unique ID until explicitly forgotten
   --stream                 Follow raw output, cancel on disconnect

@@ -17,10 +17,13 @@ import (
 
 	"gssh/internal/exec"
 	"gssh/internal/protocol"
+	"gssh/internal/remote"
 	"gssh/internal/session"
+	sshclient "gssh/internal/ssh"
 )
 
 type Manager struct {
+	sessions *session.Manager
 	limits   *limits
 	stop     chan struct{}
 	mu       sync.Mutex
@@ -32,6 +35,8 @@ type Manager struct {
 }
 
 type Job struct {
+	remote    *remote.Ref
+	ready     chan struct{}
 	private   *privateLog
 	mu        sync.Mutex
 	info      protocol.TaskInfo
@@ -72,12 +77,12 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 		if err != nil {
 			return nil, err
 		}
-		var info protocol.TaskInfo
+		var info checkpoint
 		if err := json.Unmarshal(data, &info); err != nil || !protocol.ValidID(info.TaskID) || jobPath(dir, info.TaskID) != root {
 			log.Printf("skipping invalid task metadata %q", root)
 			continue
 		}
-		j := &Job{info: info, output: outputLog{dir: root}, done: make(chan struct{})}
+		j := &Job{info: info.TaskInfo, remote: info.Remote, output: outputLog{dir: root}, done: make(chan struct{})}
 		j.output.limits = limits
 		paths, err := logFiles(root)
 		if err != nil {
@@ -91,7 +96,15 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 			j.output.size += st.Size()
 		}
 		limits.used.Add(j.output.size)
-		if info.Status == protocol.Running {
+		if info.Remote != nil && !info.Remote.Valid() {
+			return nil, fmt.Errorf("invalid remote task reference")
+		}
+		if info.Status == protocol.Running && info.Remote != nil {
+			if err := j.reopen(); err != nil {
+				return nil, err
+			}
+			j.info.SyncPending = true
+		} else if info.Status == protocol.Running {
 			if err := j.output.recover(&j.info); err != nil {
 				j.info.LogError = err.Error()
 			}
@@ -114,7 +127,7 @@ func (j *Job) save() error {
 	if snapshot.NoLog {
 		snapshot.FirstOffset = snapshot.TotalBytes
 	}
-	b, err := json.Marshal(snapshot)
+	b, err := json.Marshal(checkpoint{snapshot, j.remote})
 	if err != nil {
 		return err
 	}
@@ -147,6 +160,9 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	kind, name := "local", ""
 	if target != nil {
 		kind, name = target.GetType(), target.GetName()
+	}
+	if p.Persist && (kind != "ssh" || m.sessions == nil || !p.Detach || p.NoLog || len(p.Stdin) > 0) {
+		return nil, protocol.Errorf(protocol.InvalidParams, "--persist requires SSH without stdin")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,6 +197,11 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 		info:   protocol.TaskInfo{NoLog: p.NoLog, TaskID: p.TaskID, Session: name, Kind: kind, Status: protocol.Running, CreatedAt: time.Now().UTC()},
 		output: outputLog{dir: dir, limits: m.limits}, done: make(chan struct{}), changed: make(chan struct{}),
 	}
+	if p.Persist {
+		j.info.Persist = true
+		j.remote = remote.New(target.(*session.SSHSession))
+		j.ready = make(chan struct{})
+	}
 	if p.NoLog {
 		n := p.MaxOutput
 		if n == 0 {
@@ -193,7 +214,7 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 		return nil, err
 	}
 	ctx := context.Background()
-	if p.Timeout > 0 {
+	if p.Timeout > 0 && !p.Persist {
 		ctx, j.cancel = context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
 	} else {
 		ctx, j.cancel = context.WithCancel(ctx)
@@ -203,11 +224,13 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	go func() {
 		defer m.wg.Done()
 		defer j.cancel()
+		if p.Persist {
+			m.launch(ctx, j, target, p)
+			return
+		}
 		outcome := exec.Run(ctx, target, p, j.started, j.writer(false), j.writer(true))
 		j.finish(outcome)
-		if m.onFinish != nil {
-			m.onFinish(j.Info())
-		}
+		m.audit(j)
 	}()
 	return j, nil
 }
@@ -234,18 +257,43 @@ func (m *Manager) List(all bool) []protocol.TaskInfo {
 	return jobs
 }
 
-func (m *Manager) Forget(id string) error {
+func (m *Manager) Forget(id string) error { return m.Delete(id, false) }
+
+func (m *Manager) Delete(id string, localOnly bool) error {
+	j, err := m.Get(id)
+	if err != nil {
+		return err
+	}
+	info := j.Info()
+	if info.Status == protocol.Running {
+		return protocol.Errorf(protocol.TaskBusy, "cannot forget a running task")
+	}
+	if !localOnly && info.Persist && !info.SafeToRetry {
+		// No registry or job lock is held during the remote round trip.
+		target, err := m.sessions.Get(info.Session)
+		if err != nil {
+			r := j.remote
+			if !r.Auto {
+				return fmt.Errorf("reconnect session %q before cleanup", info.Session)
+			}
+			client, err := sshclient.Connect(r.User, r.Host, r.Port, sshclient.AuthConfig{KeyPath: r.KeyPath, ProxyJump: r.Jump})
+			if err != nil {
+				return err
+			}
+			defer client.Close()
+			target = &session.SSHSession{Host: r.Host, User: r.User, Port: r.Port, ProxyJump: r.Jump, Client: client, Status: session.StatusConnected}
+		}
+		if err := j.remote.Cleanup(context.Background(), target); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	j, ok := m.jobs[id]
-	if !ok {
-		return protocol.Errorf(protocol.TaskNotFound, "task %q not found", id)
+	if m.jobs[id] != j {
+		return protocol.Errorf(protocol.TaskNotFound, "task was already forgotten")
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.info.Status == protocol.Running {
-		return protocol.Errorf(protocol.TaskBusy, "cannot forget a running task")
-	}
 	if err := os.RemoveAll(j.output.dir); err != nil {
 		return err
 	}
@@ -262,7 +310,9 @@ func (m *Manager) Close() {
 	}
 	m.closed = true
 	for _, j := range m.jobs {
-		j.Cancel()
+		if j.cancel != nil {
+			j.cancel()
+		}
 	}
 	m.mu.Unlock()
 	m.wg.Wait()
@@ -280,7 +330,14 @@ func (j *Job) Cancel() bool {
 	if j.info.Status != protocol.Running {
 		return false
 	}
-	j.cancel()
+	if j.remote != nil {
+		j.remote.Cancel = true
+		if err := j.save(); err != nil {
+			log.Printf("cancel checkpoint: %v", err)
+		}
+	} else {
+		j.cancel()
+	}
 	return true
 }
 
@@ -322,6 +379,7 @@ func (j *Job) finish(r exec.Outcome) {
 	}
 	now := time.Now().UTC()
 	j.info.FinishedAt = &now
+	j.info.SyncPending = false
 	j.info.DurationMS = max(0, now.Sub(j.info.CreatedAt).Milliseconds())
 	j.info.ExitCode = r.ExitCode
 	if r.NotStarted {

@@ -117,6 +117,7 @@ func (s *Server) command(conn net.Conn, msg *imsg.Imsg) (*imsg.Imsg, error) {
 			return nil, err
 		}
 		if p.Detach {
+			j.Ready()
 			return result(j.Info())
 		}
 		defer j.Cancel()

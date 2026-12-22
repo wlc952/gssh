@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gssh/internal/protocol"
+	"gssh/internal/remote"
+	"gssh/internal/session"
 )
 
 func openTestManager(t *testing.T, dir string) *Manager {
@@ -279,5 +281,31 @@ func TestResourceLimits(t *testing.T) {
 	}
 	if _, err = m.Submit(nil, p); err == nil {
 		t.Fatal("expired logs released ID")
+	}
+}
+
+func TestRemoteCheckpointResume(t *testing.T) {
+	dir := t.TempDir()
+	root := jobPath(dir, "persist")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	j := &Job{info: protocol.TaskInfo{Status: protocol.Running, Persist: true, TaskID: "persist"}, remote: remote.New(&session.SSHSession{Host: "fixture", User: "tester", Port: 22}), changed: make(chan struct{}), output: outputLog{dir: root}}
+	j.accept(remote.Snapshot{Stdout: []byte("abc"), Stderr: []byte("def")})
+	j.output.close()
+	m := openTestManager(t, dir)
+	j, err := m.Get("persist")
+	if err != nil || j.remote.Out != 3 || j.remote.Err != 3 || !j.Info().SyncPending {
+		t.Fatal(err)
+	}
+	j.changed = make(chan struct{})
+	j.accept(remote.Snapshot{Stdout: []byte("xyz")})
+	page, _, err := j.Page(protocol.OutputOptions{})
+	if err != nil || string(page.Stdout) != "abcxyz" || string(page.Stderr) != "def" {
+		t.Fatal(page, err)
+	}
+	j.output.close()
+	if _, err := m.Submit(nil, protocol.ExecParams{Local: true, Persist: true, Detach: true, TaskID: "bad", Command: "true"}); err == nil {
+		t.Fatal("accepted local persistence")
 	}
 }

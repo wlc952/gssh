@@ -69,7 +69,7 @@ func help() helpDocument {
 		{"--stdin", "bool", "", "Pass standard input to the command"},
 		{"--stdin-file", "string", "", "Read command input from a file"},
 	}, execution...)
-	named := append([]helpFlag{session}, command...)
+	named := append([]helpFlag{session, {"--persist", "bool", "", "Start an independent remote job"}}, command...)
 	batch := append([]helpFlag{
 		{"-f", "string", "", "Host inventory file"}, {"--parallel", "int", "4", "Maximum concurrent hosts"},
 	}, ssh...)
@@ -79,7 +79,7 @@ func help() helpDocument {
 			"no_log": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
-			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": false,
+			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": true,
 		},
 		Globals: []helpFlag{
 			{"-S, --socket", "string", sock, "Unix socket path for the daemon"},
@@ -101,7 +101,7 @@ func help() helpDocument {
 				{"-t, --timeout", "int", "0", "Wait deadline in seconds, leaves task running"},
 			}, results...)},
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
-			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs"},
+			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs", Flags: []helpFlag{{"--local-only", "bool", "", "Keep remote files"}}},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
 			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},
 			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},
