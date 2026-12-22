@@ -416,7 +416,7 @@ func handleForwardClose(args []string) error {
 	return nil
 }
 
-func handleSCP(args []string) error {
+func handleSCP(args []string, resolveWorkspace bool) error {
 	fs := newFlags("scp")
 	timeout := fs.Int("t", 0, "Transfer timeout in seconds")
 	fs.IntVar(timeout, "timeout", 0, "Transfer timeout in seconds")
@@ -444,6 +444,17 @@ func handleSCP(args []string) error {
 		return fmt.Errorf("empty remote path: specify one explicitly (e.g. %s:/var/log/app.log)", srcSess)
 	}
 
+	if resolveWorkspace {
+		var err error
+		if srcRemote {
+			srcPath, err = resolveSync(srcSess, srcPath)
+		} else {
+			dstPath, err = resolveSync(dstSess, dstPath)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	local := fs.Arg(0)
 	if srcRemote {
 		local = fs.Arg(1)

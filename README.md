@@ -167,3 +167,29 @@ gssh forget build-105
 - 每次重启后，daemon 从上一次读取位置同步两个输出流。状态为 `running` 且 `sync_pending: true` 表示最近无法确认远端状态。需要密码时请重新连接原会话。取消请求也会等到恢复通信后才送达。建议使用 `wait -t` 定期检查。
 - 远端输出保存在专用的 `~/.gssh-job-<UUID>` 私有目录。**远端日志会一直增长，不受本地配额限制。** 推荐设置执行时限并及时执行 `forget`，它会在退出记录存在时清理两端。只删除本地记录可以加 `--local-only`，此后需自行管理远端文件。持久模式不支持标准输入、前台流式模式或 `--no-log`。
 - `python3 scripts/persist_test.py host-a host-b` 在指定的测试主机启动短任务，强制退出隔离的本地 daemon，再检查恢复、取消、超时和清理。
+
+## 工作空间
+
+```sh
+gssh workspace create backend --host dev --cwd /srv/project -e MODE=test
+gssh backend 'pwd'
+gssh backend --detach -e MODE=ci 'make test'
+gssh sync ./src backend:src
+gssh workspace list
+gssh workspace remove backend
+```
+
+个人配置保存在 `~/.gssh/workspaces/名称.yaml`，重复创建会报错。也可以在项目的当前工作目录编写 `.gssh.yaml`，执行前请核对项目中的目标和环境变量。环境配置会以明文保存，避免写入秘密。列表只显示环境变量名称。
+
+```yaml
+workspaces:
+  backend:
+    host: dev
+    cwd: /srv/project
+    env:
+      MODE: test
+```
+
+个人配置优先于项目配置。内置子命令及已有 HostName 别名优先于工作空间简写，重名时使用 `gssh workspace exec backend 'pwd'`。命令行 `--cwd`、`-e` 覆盖工作空间默认值。`sync` 自动建立工作空间连接，远端路径相对其 cwd 解析，拒绝绝对路径和越出目录的相对路径。普通 `scp` 继续只使用已有会话。配置不提供远端文件系统隔离。
+
+可用 `python3 scripts/workspace_test.py host-a host-b` 在远端临时目录测试环境覆盖和 SFTP 上传下载。

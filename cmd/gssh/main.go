@@ -15,7 +15,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v0.6.0"
+	version    = "v0.7.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -100,6 +100,8 @@ func runCLI(args []string) error {
 		err = handleStart()
 	case "server":
 		err = runDaemon(subArgs)
+	case "workspace":
+		err = handleWorkspace(subArgs)
 	case "doctor":
 		err = handleDoctor(subArgs)
 	case "connect":
@@ -127,7 +129,7 @@ func runCLI(args []string) error {
 	case "forward-close":
 		err = handleForwardClose(subArgs)
 	case "scp", "sync":
-		err = handleSCP(subArgs)
+		err = handleSCP(subArgs, cmd == "sync")
 	case "ping":
 		err = handlePing()
 	case "stop":
@@ -151,6 +153,13 @@ func runCLI(args []string) error {
 			err = handleExecution("ssh", cmd, subArgs)
 			break
 		}
+		w, ok, err := lookupWorkspace(cmd)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return w.run(cmd, subArgs)
+		}
 		return fmt.Errorf("unknown command %q", cmd)
 	}
 	return err
@@ -160,6 +169,8 @@ func printUsage() {
 	fmt.Printf(`gssh %s | Remote tasks for agents
 
   gssh user@host [flags] [command]       Connect or execute over SSH
+  gssh workspace create NAME --host HOST --cwd DIR [-e KEY=VALUE]
+  gssh workspace list | remove NAME | exec NAME [flags] command
   gssh doctor destination                 Test a fresh SSH connection
   gssh alias [flags] [command]           Use a configured HostName alias
   gssh connect [-p port] [-i key] [-n name] [--password-stdin] user@host

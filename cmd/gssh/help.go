@@ -76,7 +76,7 @@ func help() helpDocument {
 	return helpDocument{
 		Name: "gssh", Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
-			"no_log": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
+			"no_log": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
 			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_process_recovery": true,
@@ -103,6 +103,7 @@ func help() helpDocument {
 			{Name: "cancel", Usage: "gssh cancel ID", Description: "Request command or transfer cancellation"},
 			{Name: "forget", Usage: "gssh forget ID", Description: "Delete a finished command and its logs", Flags: []helpFlag{{"--local-only", "bool", "", "Keep remote files"}}},
 			{Name: "batch", Usage: "gssh batch -f hosts [flags] -- command", Description: "Emit one JSON line per host as results arrive", Flags: append(batch, execution...)},
+			{Name: "workspace", Usage: "gssh workspace create NAME --host HOST --cwd DIR | list | remove NAME | exec NAME [flags] command", Description: "Define remote project contexts"},
 			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},
 			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},
 			{Name: "local", Usage: "gssh local [-n name]", Description: "Create a local session", Flags: []helpFlag{session}},
