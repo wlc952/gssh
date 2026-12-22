@@ -13,6 +13,7 @@ import (
 	"gssh/internal/audit"
 	"gssh/internal/protocol"
 	"gssh/internal/session"
+	"gssh/internal/socketpath"
 	sshclient "gssh/internal/ssh"
 	"gssh/internal/task"
 	"gssh/internal/transfer"
@@ -228,7 +229,7 @@ func TestLogExecAuditRecordsExitCode(t *testing.T) {
 	code := 7
 	srv.logExecAudit(protocol.TaskInfo{Session: "local", TaskID: "job-7", ExitCode: &code})
 
-	entry := readLastAuditEntry(t, homeDir)
+	entry := readLastAuditEntry(t, socketpath.StateDir(srv.socketPath))
 	if entry.Action != "exec" || entry.Result != "exit_7" || entry.TaskID != "job-7" || entry.Command != "" {
 		t.Fatalf("unexpected audit entry: %+v", entry)
 	}
@@ -246,7 +247,7 @@ func TestLogTransferAuditRecordsBusinessFailure(t *testing.T) {
 		Message: "partial failure",
 	})
 
-	entry := readLastAuditEntry(t, homeDir)
+	entry := readLastAuditEntry(t, socketpath.StateDir(srv.socketPath))
 	if entry.Action != "scp" || entry.Result != "error" || entry.Detail != "partial failure" {
 		t.Fatalf("unexpected audit entry: %+v", entry)
 	}
@@ -255,7 +256,7 @@ func TestLogTransferAuditRecordsBusinessFailure(t *testing.T) {
 func readLastAuditEntry(t *testing.T, homeDir string) audit.Entry {
 	t.Helper()
 
-	data, err := os.ReadFile(filepath.Join(homeDir, ".gssh", "audit.log"))
+	data, err := os.ReadFile(filepath.Join(homeDir, "audit.log"))
 	if err != nil {
 		t.Fatalf("read audit log failed: %v", err)
 	}

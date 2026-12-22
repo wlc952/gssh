@@ -4,7 +4,7 @@ The CLI submits a command to a local daemon and reads task state or output. An S
 
 ## Ownership and protocol
 
-The CLI checks the Unix socket owner, permissions and peer credentials on supported platforms. The daemon acquires an exclusive file lock before replacing a stale socket or recovering task state. Startup and shutdown serialize access to the listener and task manager. A custom socket gets a separate task directory. Session snapshots and audit files still use the user's shared gssh directory.
+The CLI checks the Unix socket owner, permissions and peer credentials on supported platforms. The daemon acquires an exclusive file lock before replacing a stale socket or recovering task state. Startup and shutdown serialize access to the listener and task manager. A custom socket gets a separate task directory. Session snapshots, audit files and daemon logs are also isolated by endpoint.
 
 Each connection carries an optional revision handshake followed by one operation. The imsg header contains a version byte, a two-byte type and a four-byte big-endian length. The JSON payload has a 4 MiB ceiling. Commands use new request numbers so older daemons reject unfamiliar execution modes.
 

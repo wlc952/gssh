@@ -129,7 +129,7 @@ func startDaemon() error {
 	}
 	defer devNull.Close()
 
-	cmd := exec.Command(self, "server", "-S", socketPath)
+	cmd := exec.Command(self, "-S", socketPath, "server")
 	cmd.Stdin = devNull
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -155,10 +155,7 @@ func waitForDaemon() (net.Conn, error) {
 }
 
 func daemonLogPath() string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".gssh", "server.log")
-	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("gssh-%d-server.log", os.Getuid()))
+	return filepath.Join(socketpath.StateDir(socketPath), "server.log")
 }
 
 // sendRequest sends an RPC request and waits for a response using the default

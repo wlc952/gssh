@@ -252,7 +252,7 @@ func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, passw
 	// Check if session already exists with the same name
 	if existing, ok := m.sessions[name]; ok {
 		if sshSess, ok := existing.(*SSHSession); ok &&
-			sshSess.Host == host && sshSess.User == user && sshSess.Port == port {
+			sshSess.Host == host && sshSess.User == user && sshSess.Port == port && sshSess.ProxyJump == jump {
 			status := sshSess.GetStatus()
 			switch status {
 			case StatusConnected:
@@ -424,11 +424,27 @@ func (m *Manager) Use(name, password, keyPath string) error {
 		return fmt.Errorf("session not found")
 	}
 
-	// Always set as default
+	if err := m.EnsureConnected(name, password, keyPath); err != nil {
+		return err
+	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[name] != sess {
+		return fmt.Errorf("session changed during reconnect")
+	}
 	m.defaultName = name
-	m.mu.Unlock()
+	return nil
+}
 
+// EnsureConnected never switches the session used by another client.
+func (m *Manager) EnsureConnected(name, password, keyPath string) error {
+	if name == "" {
+		return fmt.Errorf("session name required")
+	}
+	sess, err := m.Get(name)
+	if err != nil {
+		return err
+	}
 	if sess.IsLocal() {
 		return nil
 	}
@@ -437,8 +453,11 @@ func (m *Manager) Use(name, password, keyPath string) error {
 	status := sshSess.GetStatus()
 
 	switch status {
-	case StatusConnected, StatusConnecting, StatusReconnecting:
+	case StatusConnected:
 		return nil
+	case StatusConnecting, StatusReconnecting:
+		_, err := sshSess.AwaitClient(awaitTimeout)
+		return err
 	case StatusOffline, StatusDisconnected:
 		if password != "" {
 			sshSess.SetPassword(password)

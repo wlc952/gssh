@@ -27,14 +27,8 @@ type Logger struct {
 }
 
 // NewLogger creates an audit logger.
-func NewLogger() *Logger {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to resolve audit log home dir: %v\n", err)
-		return &Logger{}
-	}
-
-	logger, err := NewLoggerAt(filepath.Join(homeDir, ".gssh", "audit.log"))
+func NewLogger(dir string) *Logger {
+	logger, err := NewLoggerAt(filepath.Join(dir, "audit.log"))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to open audit log: %v\n", err)
 		return &Logger{}

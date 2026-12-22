@@ -28,7 +28,7 @@ def check(kind, *args, code=0, error=False):
 
 
 with tempfile.TemporaryDirectory(prefix="gssh-api-", dir="/tmp") as home:
-    env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR="", SSH_AUTH_SOCK="")
+    env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR="", SSH_AUTH_SOCK="", GSSH_PROFILE="")
     help_doc = check("Help", "help", "--json")
     assert {c["name"] for c in help_doc["commands"]} >= set(
         "connect exec run batch task tasks wait logs cancel forget workspace doctor schema skill".split())

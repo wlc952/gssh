@@ -22,6 +22,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           make build
+          python3 scripts/profile_test.py
           python3 -m venv "$RUNNER_TEMP/gssh-venv"
           "$RUNNER_TEMP/gssh-venv/bin/python" -m pip install 'jsonschema>=4.18,<5'
           "$RUNNER_TEMP/gssh-venv/bin/python" scripts/contract_test.py

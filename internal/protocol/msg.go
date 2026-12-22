@@ -1,6 +1,7 @@
 package protocol
 
-const Revision = 10
+const Revision = 11
+const MsgReconnectSession uint16 = 31
 const MsgPrune uint16 = 30
 const MsgHello uint16 = 29
 const Incompatible = -32008

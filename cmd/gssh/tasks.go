@@ -144,6 +144,11 @@ func handleExecution(mode, dest string, args []string) error {
 		}
 		dest = fs.Arg(0)
 	}
+	if mode == "exec" {
+		if err := requireTarget(p.Name); err != nil {
+			return err
+		}
+	}
 	connectOnly := mode == "connect" || (dest != "" && fs.NArg() == 0)
 	if !connectOnly {
 		if fs.NArg() == 0 || joinCommandArgs(fs.Args()) == "" {

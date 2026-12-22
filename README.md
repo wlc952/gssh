@@ -247,3 +247,16 @@ gssh logs build-42 --after 8192
 - 新的持久任务按 stdout、stderr 分别保留最初的 32 MiB，可在启动 daemon 前通过 `GSSH_REMOTE_LOG_MIB` 设置每条流的 MiB 上限。超出部分会持续读出并丢弃，任务的退出码仍然有效。查看 `remote_truncated` 和 `output_truncated` 判断是否缺少输出。任务自行创建的文件不受此限制。
 - `gssh prune` 默认只列出已完成至少 7 天的持久任务。`gssh prune --older-than 24h --task-id build-105` 可以限定范围。核对预览后加 `--apply` 清理远端专用目录，保留本地日志和任务 ID。`--older-than 0` 包含刚结束的任务。若有失败，逐条报告并返回非零状态。
 - daemon 每小时尝试清理已到期的新任务，默认 7 天，可通过 `GSSH_REMOTE_LOG_DAYS` 调整。自动清理只使用已连接且匹配原目标的会话，跳过旧版任务、状态未知和日志异常的任务。离线时不会自动连接清理。按任务计时，远端没有后台清理服务。主动 `forget` 可同时清理本地记录。
+
+## 多 Agent 隔离
+
+```sh
+gssh --profile agent-a dev --detach --task-id build 'make test'
+gssh --profile agent-b dev --detach --task-id build 'make test'
+gssh --profile agent-a wait build
+gssh --profile agent-b wait build
+```
+
+可以在同一个终端或 Agent 进程里设置 `GSSH_PROFILE`，Fish 示例为 `set -gx GSSH_PROFILE agent-a`。命令行 `--profile NAME` 或自选 `-S socket` 优先。每个配置有独立的 daemon、SSH 会话、任务、审计和运行日志。配置共享当前用户的 SSH 凭据和工作空间，不提供操作系统级访问隔离。默认端点保留原有会话和历史。自定义 socket 升级后会话快照独立存储，首次使用请重新连接。
+
+启用命名配置后，`exec`、`forward` 和 `kill` 必须指定目标。默认端点可用 `GSSH_REQUIRE_TARGET=1` 提前启用同样的规则。`gssh reconnect dev --password-stdin` 可以恢复连接，保持当前默认目标不变。v2 将移除共享默认会话、`use` 和 `local`，请改用显式目标、`reconnect` 和 `run`。

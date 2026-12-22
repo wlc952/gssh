@@ -69,8 +69,8 @@ func NewServer(socketPath string) *Server {
 		sessions:   sessions,
 		forwards:   portforward.NewService(sessions),
 		transfer:   transfer.NewService(sessions),
-		persist:    persist.NewStore(),
-		audit:      audit.NewLogger(),
+		persist:    persist.NewStore(socketpath.StateDir(socketPath)),
+		audit:      audit.NewLogger(socketpath.StateDir(socketPath)),
 		shutdown:   make(chan struct{}),
 		activeConn: make(map[net.Conn]struct{}),
 	}
@@ -453,29 +453,22 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 		payload, _ := protocol.EncodePayload(infos)
 		return imsg.NewImsg(protocol.MsgResult, payload), nil
 
-	case protocol.MsgUse:
+	case protocol.MsgUse, protocol.MsgReconnectSession:
 		var params protocol.UseParams
 		if err := protocol.DecodePayload(msg.Payload, &params); err != nil {
 			return nil, fmt.Errorf("invalid params: %w", err)
 		}
-		// Check status before Use to decide if reconnect monitor is needed
-		sess, _ := s.sessions.Get(params.Name)
-		wasOffline := false
-		if sess != nil && !sess.IsLocal() {
-			status := sess.(*session.SSHSession).GetStatus()
-			wasOffline = status == session.StatusOffline || status == session.StatusDisconnected
+		var err error
+		if msg.Type == protocol.MsgUse {
+			err = s.sessions.Use(params.Name, params.Password, params.KeyPath)
+		} else {
+			err = s.sessions.EnsureConnected(params.Name, params.Password, params.KeyPath)
 		}
-
-		err := s.sessions.Use(params.Name, params.Password, params.KeyPath)
 		if err != nil {
 			return nil, err
 		}
-		// Only register reconnect monitor if session was offline/disconnected before Use
-		if wasOffline {
-			sess, _ = s.sessions.Get(params.Name)
-			if sess != nil && !sess.IsLocal() {
-				s.reconnect.Watch(sess.(*session.SSHSession))
-			}
+		if sess, err := s.sessions.Get(params.Name); err == nil && !sess.IsLocal() {
+			s.reconnect.Watch(sess.(*session.SSHSession))
 		}
 		return imsg.NewImsg(protocol.MsgResult, []byte(`{"status":"ok"}`)), nil
 

@@ -106,7 +106,7 @@ func handleLocal(args []string) error {
 	return nil
 }
 
-func handleUse(args []string) error {
+func handleUse(args []string, reconnect bool) error {
 	fs := newFlags("use")
 	args = flagsFirst(args)
 	passwordStdin := fs.Bool("password-stdin", false, "Read password from stdin (avoids exposing it in process arguments)")
@@ -123,7 +123,17 @@ func handleUse(args []string) error {
 		return fmt.Errorf("session name required")
 	}
 
-	_, err = sendRequestWithTimeout(protocol.MsgUse, protocol.UseParams{
+	if *keyPath != "" && !strings.HasPrefix(*keyPath, "~") {
+		*keyPath, err = filepath.Abs(*keyPath)
+		if err != nil {
+			return err
+		}
+	}
+	method := protocol.MsgUse
+	if reconnect {
+		method = protocol.MsgReconnectSession
+	}
+	_, err = sendRequestWithTimeout(method, protocol.UseParams{
 		Name:     fs.Arg(0),
 		Password: resolvedPassword,
 		KeyPath:  *keyPath,
@@ -132,6 +142,9 @@ func handleUse(args []string) error {
 		return err
 	}
 
+	if reconnect {
+		return printJSON(map[string]string{"session": fs.Arg(0), "status": "connected"})
+	}
 	fmt.Printf("Using session: %s\n", fs.Arg(0))
 	return nil
 }
@@ -160,6 +173,9 @@ func handleKill(args []string) error {
 		nameStr = fs.Arg(0)
 	}
 
+	if err := requireTarget(nameStr); err != nil {
+		return err
+	}
 	_, err := sendRequest(protocol.MsgKill, protocol.KillParams{Name: nameStr})
 	if err != nil {
 		return err
@@ -284,6 +300,9 @@ func handleForward(args []string) error {
 	}
 
 	sessionName := *name
+	if err := requireTarget(sessionName); err != nil {
+		return err
+	}
 
 	if *localSpec != "" && *remoteSpec != "" {
 		return fmt.Errorf("-L and -R cannot be used together")

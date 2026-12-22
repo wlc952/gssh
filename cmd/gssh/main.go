@@ -16,7 +16,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v1.2.0"
+	version    = "v1.3.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -56,15 +56,12 @@ func main() {
 }
 
 func runCLI(args []string) error {
-	socketPath = socketpath.Default()
-	allowAutoStart = true
-	if len(args) > 0 && (args[0] == "-S" || args[0] == "--socket") {
-		if len(args) < 2 || args[1] == "" {
-			return fmt.Errorf("missing socket path")
-		}
-		socketPath = args[1]
-		args = args[2:]
+	var err error
+	socketPath, args, err = endpoint(args)
+	if err != nil {
+		return err
 	}
+	allowAutoStart = true
 	if len(args) > 0 && (args[0] == "-v" || args[0] == "--version") {
 		fmt.Printf("gssh version %s\n", version)
 		return nil
@@ -95,7 +92,6 @@ func runCLI(args []string) error {
 		allowAutoStart = false
 	}
 
-	var err error
 	switch cmd {
 	case "start":
 		err = handleStart()
@@ -130,8 +126,8 @@ func runCLI(args []string) error {
 		err = handleExecution(cmd, "", subArgs)
 	case "list", "ls", "status":
 		err = handleList(subArgs)
-	case "use":
-		err = handleUse(subArgs)
+	case "use", "reconnect":
+		err = handleUse(subArgs, cmd == "reconnect")
 	case "forward":
 		err = handleForward(subArgs)
 	case "forwards":
@@ -205,6 +201,8 @@ func printUsage() {
   gssh schema                            Print the v1 response schema
   gssh skill show | install codex|claude|opencode
   gssh completion bash|zsh|fish | help --json | --version
+  gssh --profile NAME ...                Independent agent daemon and history
+  gssh reconnect NAME [-i key | --password-stdin]
   gssh -S socket ...                     Default %s
 
 Execution flags

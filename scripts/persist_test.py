@@ -48,7 +48,7 @@ def verify(item):
 
 with tempfile.TemporaryDirectory(prefix="gssh-persist-", dir="/tmp") as home:
     Path(home, ".ssh").symlink_to(Path.home()/".ssh")
-    env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR="", GSSH_INSECURE_ACCEPT_NEW_HOST_KEYS="0")
+    env = dict(os.environ, HOME=home, XDG_RUNTIME_DIR="", GSSH_PROFILE="", GSSH_INSECURE_ACCEPT_NEW_HOST_KEYS="0")
     server = subprocess.Popen(["bin/gssh", "server"], env=env, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):

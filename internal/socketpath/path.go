@@ -1,6 +1,7 @@
 package socketpath
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -78,4 +79,22 @@ func RemoveIfOwnedSocket(socketPath string) error {
 		return fmt.Errorf("refusing to remove %s: owned by uid %d, expected %d", socketPath, uid, currentUID())
 	}
 	return os.Remove(socketPath)
+}
+
+// StateDir keeps session state and operational logs private to a socket.
+// Preserve the historical locations for the default endpoint.
+func StateDir(socket string) string {
+	home, err := os.UserHomeDir()
+	root := filepath.Join(home, ".gssh")
+	if err != nil {
+		root = filepath.Join(os.TempDir(), fmt.Sprintf("gssh-%d", currentUID()))
+	}
+	if socket == Default() {
+		return root
+	}
+	abs, err := filepath.Abs(socket)
+	if err != nil {
+		abs = socket
+	}
+	return filepath.Join(root, "instances", fmt.Sprintf("%x", sha256.Sum256([]byte(abs))))
 }

@@ -32,11 +32,7 @@ type SessionState struct {
 	AutoReconnect bool `json:"auto_reconnect,omitempty"`
 }
 
-// NewStore creates a persistence store at ~/.gssh/state.json.
-func NewStore() *Store {
-	homeDir, _ := os.UserHomeDir()
-	dir := filepath.Join(homeDir, ".gssh")
-	os.MkdirAll(dir, 0700)
+func NewStore(dir string) *Store {
 	return &Store{path: filepath.Join(dir, "state.json")}
 }
 
@@ -51,6 +47,9 @@ func (s *Store) Save(sessions []SessionState) error {
 	// into place. A daemon crash or machine reset during Save must never leave
 	// a truncated state.json that prevents the next daemon from starting.
 	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
 	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary state file: %w", err)

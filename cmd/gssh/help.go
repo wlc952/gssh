@@ -78,12 +78,13 @@ func help() helpDocument {
 	return helpDocument{
 		Name: "gssh", APIVersion: 1, Version: version, Synopsis: "Remote task execution for agents",
 		Capabilities: map[string]bool{
-			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
+			"no_log": true, "agent_skill": true, "compact_output": true, "log_search": true, "profiles": true, "workspace": true, "doctor": true, "streaming_exec": true, "detached_exec": true, "task_history": true, "task_cancel": true,
 			"log_pagination": true, "log_follow": true, "structured_errors": true, "batch_exec": true,
 			"sftp_resume": true, "transfer_cancel": true, "transfer_timeout": true, "sync_content_check": true,
 			"ssh_config_alias": true, "proxy_jump": true, "interactive_tty": false, "remote_log_limits": true, "remote_prune": true, "remote_process_recovery": true,
 		},
 		Globals: []helpFlag{
+			{"--profile", "string", "", "Separate SSH sessions, task store and logs"},
 			{"-S, --socket", "string", sock, "Unix socket path for the daemon"},
 			{"-v, --version", "bool", "", "Print version"},
 			{"-h, --help", "bool", "", "Print help"},
@@ -114,6 +115,7 @@ func help() helpDocument {
 			{Name: "doctor", Usage: "gssh doctor destination", Description: "Check fresh SSH authentication and latency", Flags: ssh},
 			{Name: "connect", Usage: "gssh connect [flags] user@host", Description: "Create or reuse an SSH session", Flags: append([]helpFlag{session}, ssh...)},
 			{Name: "local", Usage: "gssh local [-n name]", Description: "Create a local session", Flags: []helpFlag{session}},
+			{Name: "reconnect", Usage: "gssh reconnect NAME [flags]", Description: "Reconnect without changing the default session", Flags: []helpFlag{identity, password}},
 			{Name: "use", Usage: "gssh use [flags] name", Description: "Select or reconnect a session", Flags: []helpFlag{identity, password}},
 			{Name: "list", Aliases: []string{"ls", "status"}, Usage: "gssh list [--json]", Description: "List sessions", Flags: []helpFlag{jsonOut}},
 			{Name: "kill", Usage: "gssh kill name", Description: "Close a session", Flags: []helpFlag{session}},
