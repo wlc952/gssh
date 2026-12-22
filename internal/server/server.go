@@ -1,14 +1,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"gssh/internal/audit"
@@ -55,16 +56,8 @@ type Server struct {
 	stopOnce   sync.Once
 	connMu     sync.Mutex
 	activeConn map[net.Conn]struct{}
-	taskMu     sync.Mutex
-	activeTask map[string]taskHandle
 	acceptMu   sync.Mutex
 	stopping   bool
-}
-
-type taskHandle struct {
-	info   protocol.TaskInfo
-	conn   net.Conn
-	cancel chan struct{}
 }
 
 // NewServer creates a new server instance.
@@ -80,7 +73,6 @@ func NewServer(socketPath string) *Server {
 		audit:      audit.NewLogger(),
 		shutdown:   make(chan struct{}),
 		activeConn: make(map[net.Conn]struct{}),
-		activeTask: make(map[string]taskHandle),
 	}
 
 	// Reconnect monitor uses the actual forwards service.
@@ -306,20 +298,17 @@ func (s *Server) handleSCPRequest(conn net.Conn, msg *imsg.Imsg, sessionName, ta
 		return
 	}
 
-	cancel, err := s.registerTask(params.TaskID, conn, params.Name)
-	if err != nil {
-		errPayload := marshalRPCError(err, sessionName, taskID)
-		_ = imsg.WriteMessage(conn, imsg.NewImsg(protocol.MsgError, errPayload))
-		return
+	ctx, release, err := s.jobs.BeginTransfer(params)
+	var response *imsg.Imsg
+	if err == nil {
+		// One operation per socket. Closing it unblocks this reader after the
+		// response, and a lost client cancels even a quiet transfer.
+		ctx, cancel := context.WithCancel(ctx)
+		go func() { var b [1]byte; _, _ = conn.Read(b[:]); cancel() }()
+		response, err = s.transferSCP(params, ctx)
+		cancel()
+		release()
 	}
-	done := make(chan struct{})
-	monitorDone := make(chan struct{})
-	go monitorConnDisconnect(conn, cancel, done, monitorDone)
-
-	response, err := s.transferSCP(params, cancel)
-	close(done)
-	<-monitorDone
-	s.unregisterTask(params.TaskID, conn)
 	if err != nil {
 		errPayload := marshalRPCError(err, sessionName, taskID)
 		response = imsg.NewImsg(protocol.MsgError, errPayload)
@@ -334,16 +323,8 @@ func (s *Server) handleSCPRequest(conn net.Conn, msg *imsg.Imsg, sessionName, ta
 	_ = imsg.WriteMessage(conn, response)
 }
 
-func (s *Server) transferSCP(params protocol.SCPParams, cancel chan struct{}) (*imsg.Imsg, error) {
-	var timedOut atomic.Bool
-	var timer *time.Timer
-	if params.Timeout > 0 {
-		timer = time.AfterFunc(time.Duration(params.Timeout)*time.Second, func() {
-			timedOut.Store(true)
-			closeCancel(cancel)
-		})
-	}
-
+func (s *Server) transferSCP(params protocol.SCPParams, ctx context.Context) (*imsg.Imsg, error) {
+	cancel := ctx.Done()
 	var result *protocol.TransferResult
 	var err error
 	if params.IsUpload {
@@ -351,17 +332,10 @@ func (s *Server) transferSCP(params protocol.SCPParams, cancel chan struct{}) (*
 	} else {
 		result, err = s.transfer.DownloadCancelable(params.Name, params.Source, params.Dest, cancel)
 	}
-	if timer != nil && !timer.Stop() {
-		timedOut.Store(true)
-	}
-	if timedOut.Load() {
-		timeoutErr := fmt.Errorf("transfer timed out after %d seconds", params.Timeout)
-		if result == nil {
-			err = timeoutErr
-		} else {
-			result.Success = false
-			result.Message = timeoutErr.Error()
-		}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("transfer timed out after %d seconds", params.Timeout)
+	} else if ctx.Err() != nil {
+		err = fmt.Errorf("transfer cancelled")
 	}
 	if err != nil {
 		s.logTransferAudit(params.Name, "scp", params.Source+" -> "+params.Dest, err, nil)
@@ -385,20 +359,14 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 		if params.TaskID == "" {
 			return nil, fmt.Errorf("task_id is required")
 		}
-		if s.cancelTask(params.TaskID) {
-			return result(map[string]string{"task_id": params.TaskID, "status": "cancelling"})
+		j, err := s.jobs.Get(params.TaskID)
+		if err != nil {
+			return nil, err
 		}
-		if s.jobs != nil {
-			j, err := s.jobs.Get(params.TaskID)
-			if err != nil {
-				return nil, err
-			}
-			if !j.Cancel() {
-				return nil, protocol.Errorf(protocol.TaskBusy, "task has already finished")
-			}
-			return result(map[string]string{"task_id": params.TaskID, "status": "cancelling"})
+		if !j.Cancel() {
+			return nil, protocol.Errorf(protocol.TaskBusy, "task has already finished")
 		}
-		return nil, protocol.Errorf(protocol.TaskNotFound, "task not found")
+		return result(map[string]string{"task_id": params.TaskID, "status": "cancelling"})
 	case protocol.MsgTaskList:
 		return s.listTasks(msg.Payload)
 	case protocol.MsgTask, protocol.MsgForget:
@@ -411,12 +379,6 @@ func (s *Server) dispatch(msg *imsg.Imsg) (*imsg.Imsg, error) {
 				return nil, err
 			}
 			return result(map[string]string{"task_id": q.TaskID, "status": "forgotten"})
-		}
-		s.taskMu.Lock()
-		transfer, active := s.activeTask[q.TaskID]
-		s.taskMu.Unlock()
-		if active {
-			return result(transfer.info)
 		}
 		j, err := s.jobs.Get(q.TaskID)
 		if err != nil {
@@ -638,90 +600,4 @@ func (s *Server) closeActiveConns() {
 	for _, conn := range conns {
 		conn.Close()
 	}
-}
-
-func (s *Server) registerTask(id string, conn net.Conn, name string) (chan struct{}, error) {
-	cancel := make(chan struct{})
-	if id == "" {
-		return cancel, nil
-	}
-	s.taskMu.Lock()
-	if s.jobs != nil {
-		if _, err := s.jobs.Get(id); err == nil {
-			s.taskMu.Unlock()
-			return nil, protocol.Errorf(protocol.DuplicateTask, "task ID %q is already reserved", id)
-		}
-	}
-	if _, exists := s.activeTask[id]; exists {
-		s.taskMu.Unlock()
-		return nil, fmt.Errorf("task ID %q is already active", id)
-	}
-	s.activeTask[id] = taskHandle{conn: conn, cancel: cancel, info: protocol.TaskInfo{
-		TaskID: id, Session: name, Kind: "transfer", Status: protocol.Running, CreatedAt: time.Now().UTC(),
-	}}
-	s.taskMu.Unlock()
-	return cancel, nil
-}
-
-func (s *Server) unregisterTask(id string, conn net.Conn) {
-	if id == "" {
-		return
-	}
-	s.taskMu.Lock()
-	if current, ok := s.activeTask[id]; ok && current.conn == conn {
-		delete(s.activeTask, id)
-	}
-	s.taskMu.Unlock()
-}
-
-func (s *Server) cancelTask(id string) bool {
-	s.taskMu.Lock()
-	handle, ok := s.activeTask[id]
-	s.taskMu.Unlock()
-	if !ok {
-		return false
-	}
-	// Keep the ID reserved until the transfer handler releases its channel.
-	closeCancel(handle.cancel)
-	_ = handle.conn.Close()
-	return true
-}
-
-// monitorConnDisconnect watches an otherwise idle task connection for client
-// closure. Task handlers are busy executing and do not read from the connection;
-// without this watcher a quiet operation could outlive its client.
-// Short read deadlines let us poll for completion without permanently
-// affecting the connection's normal read loop.
-func monitorConnDisconnect(conn net.Conn, cancel chan struct{}, done <-chan struct{}, monitorDone chan<- struct{}) {
-	defer func() {
-		_ = conn.SetReadDeadline(time.Time{})
-		close(monitorDone)
-	}()
-	buf := make([]byte, 1)
-	for {
-		select {
-		case <-done:
-			return
-		default:
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-		_, err := conn.Read(buf)
-		if err == nil {
-			// No request is expected while a stream is active. Ignore any
-			// incidental byte and continue watching for closure.
-			continue
-		}
-		if ne, ok := err.(net.Error); ok && ne.Timeout() {
-			continue
-		}
-		closeCancel(cancel)
-		return
-	}
-}
-
-// closeCancel closes a task cancellation channel exactly once. Cancellation
-// may race between an explicit gssh cancel request and connection teardown.
-func closeCancel(ch chan struct{}) {
-	defer func() { _ = recover() }()
-	close(ch)
 }

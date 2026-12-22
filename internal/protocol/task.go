@@ -91,8 +91,9 @@ type TaskQuery struct {
 }
 
 type ListTasks struct {
-	All   bool `json:"all"`
-	Limit int  `json:"limit,omitempty"`
+	Before string `json:"before,omitempty"`
+	All    bool   `json:"all"`
+	Limit  int    `json:"limit,omitempty"`
 }
 
 // ExecutionStarted is tri-state. A missing SSH acknowledgement must not

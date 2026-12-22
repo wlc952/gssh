@@ -12,6 +12,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,6 +24,9 @@ import (
 )
 
 type Manager struct {
+	active   map[string]*Job
+	archived map[string]key
+	order    []key
 	sessions *session.Manager
 	limits   *limits
 	stop     chan struct{}
@@ -60,13 +64,13 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{limits: limits, stop: make(chan struct{}), dir: dir, jobs: make(map[string]*Job), onFinish: onFinish}
+	m := &Manager{active: make(map[string]*Job), archived: make(map[string]key), limits: limits, stop: make(chan struct{}), dir: dir, jobs: make(map[string]*Job), onFinish: onFinish}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || entry.Name() == "archive" {
 			continue
 		}
 		root := filepath.Join(dir, entry.Name())
@@ -108,12 +112,21 @@ func Open(dir string, onFinish func(protocol.TaskInfo)) (*Manager, error) {
 			if err := j.output.recover(&j.info); err != nil {
 				j.info.LogError = err.Error()
 			}
-			j.finish(exec.Outcome{Uncertain: true, Err: errors.New("daemon restarted without a recorded exit status")})
+			j.finalize(exec.Outcome{Uncertain: true, Err: errors.New("daemon restarted without a recorded exit status")})
+			close(j.done)
 		} else {
 			close(j.done)
 		}
 		m.jobs[info.TaskID] = j
+		if j.info.Status == protocol.Running {
+			m.active[info.TaskID] = j
+		}
+		m.order = append(m.order, keyOf(j.info))
 	}
+	if err := m.loadArchive(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(m.order, compare)
 	m.prune(time.Now())
 	m.wg.Add(1)
 	go m.maintain()
@@ -166,22 +179,8 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
-		return nil, errors.New("daemon stopping")
-	}
-	if _, exists := m.jobs[p.TaskID]; exists {
-		return nil, protocol.Errorf(protocol.DuplicateTask, "task %q already exists, inspect it before submitting again", p.TaskID)
-	}
-	active := 0
-	for _, job := range m.jobs {
-		select {
-		case <-job.done:
-		default:
-			active++
-		}
-	}
-	if active >= m.limits.running {
-		return nil, protocol.Errorf(protocol.TaskBusy, "concurrent task limit reached (%d)", m.limits.running)
+	if err := m.admit(p.TaskID); err != nil {
+		return nil, err
 	}
 	if m.limits.used.Load() > m.limits.budget*3/4 {
 		m.prune(time.Now())
@@ -213,13 +212,13 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 		_ = os.Remove(dir)
 		return nil, err
 	}
-	ctx := context.Background()
-	if p.Timeout > 0 && !p.Persist {
-		ctx, j.cancel = context.WithTimeout(ctx, time.Duration(p.Timeout)*time.Second)
-	} else {
-		ctx, j.cancel = context.WithCancel(ctx)
+	seconds := p.Timeout
+	if p.Persist {
+		seconds = 0
 	}
-	m.jobs[p.TaskID] = j
+	ctx, cancel := deadline(seconds)
+	j.cancel = cancel
+	m.register(j)
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -229,7 +228,7 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 			return
 		}
 		outcome := exec.Run(ctx, target, p, j.started, j.writer(false), j.writer(true))
-		j.finish(outcome)
+		m.finish(j, outcome)
 		m.audit(j)
 	}()
 	return j, nil
@@ -238,23 +237,7 @@ func (m *Manager) Submit(target session.Session, p protocol.ExecParams) (*Job, e
 func (m *Manager) Get(id string) (*Job, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if j, ok := m.jobs[id]; ok {
-		return j, nil
-	}
-	return nil, protocol.Errorf(protocol.TaskNotFound, "task %q not found", id)
-}
-
-func (m *Manager) List(all bool) []protocol.TaskInfo {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	jobs := make([]protocol.TaskInfo, 0)
-	for _, j := range m.jobs {
-		info := j.Info()
-		if all || info.Status == protocol.Running {
-			jobs = append(jobs, info)
-		}
-	}
-	return jobs
+	return m.lookup(id)
 }
 
 func (m *Manager) Delete(id string, localOnly bool) error {
@@ -287,6 +270,13 @@ func (m *Manager) Delete(id string, localOnly bool) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if k, ok := m.archived[id]; ok && k == keyOf(info) {
+		if err := os.Remove(m.archivePath(k)); err != nil {
+			return err
+		}
+		m.remove(k)
+		return nil
+	}
 	if m.jobs[id] != j {
 		return protocol.Errorf(protocol.TaskNotFound, "task was already forgotten")
 	}
@@ -297,7 +287,7 @@ func (m *Manager) Delete(id string, localOnly bool) error {
 	}
 	j.output.release(j.output.size)
 	j.forgotten = true
-	delete(m.jobs, id)
+	m.remove(keyOf(info))
 	return nil
 }
 
@@ -307,7 +297,7 @@ func (m *Manager) Close() {
 		close(m.stop)
 	}
 	m.closed = true
-	for _, j := range m.jobs {
+	for _, j := range m.active {
 		if j.cancel != nil {
 			j.cancel()
 		}
@@ -373,7 +363,17 @@ func (j *Job) started() {
 	}
 }
 
-func (j *Job) finish(r exec.Outcome) {
+func (m *Manager) finish(j *Job, r exec.Outcome) {
+	j.finalize(r)
+	m.mu.Lock()
+	if m.active[j.info.TaskID] == j {
+		delete(m.active, j.info.TaskID)
+	}
+	close(j.done)
+	m.mu.Unlock()
+}
+
+func (j *Job) finalize(r exec.Outcome) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.output.close(); err != nil {
@@ -414,7 +414,6 @@ func (j *Job) finish(r exec.Outcome) {
 		j.info.LogError = fmt.Sprintf("cannot persist final status: %v", err)
 		log.Print(j.info.LogError)
 	}
-	close(j.done)
 	if j.changed != nil {
 		close(j.changed)
 	}

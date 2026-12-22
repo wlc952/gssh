@@ -7,7 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sort"
+
 	"time"
 
 	"gssh/internal/audit"
@@ -58,23 +58,9 @@ func (s *Server) listTasks(data []byte) (*imsg.Imsg, error) {
 			return nil, err
 		}
 	}
-	if p.Limit < 0 {
-		return nil, protocol.Errorf(protocol.InvalidParams, "negative task limit")
-	}
-	jobs := s.jobs.List(p.All)
-	s.taskMu.Lock()
-	for _, handle := range s.activeTask {
-		jobs = append(jobs, handle.info)
-	}
-	s.taskMu.Unlock()
-	sort.Slice(jobs, func(i, j int) bool {
-		if jobs[i].CreatedAt.Equal(jobs[j].CreatedAt) {
-			return jobs[i].TaskID < jobs[j].TaskID
-		}
-		return jobs[i].CreatedAt.After(jobs[j].CreatedAt)
-	})
-	if p.Limit > 0 && len(jobs) > p.Limit {
-		jobs = jobs[:p.Limit]
+	jobs, err := s.jobs.List(p)
+	if err != nil {
+		return nil, err
 	}
 	return result(jobs)
 }
@@ -87,13 +73,6 @@ func (s *Server) submit(p protocol.ExecParams) (*task.Job, error) {
 		if err != nil {
 			return nil, err
 		}
-	}
-	// Reserve command and transfer IDs in the same namespace. Pin the
-	// resolved session before launching so a later 'use' cannot retarget it.
-	s.taskMu.Lock()
-	defer s.taskMu.Unlock()
-	if _, busy := s.activeTask[p.TaskID]; busy {
-		return nil, protocol.Errorf(protocol.DuplicateTask, "task ID in use by transfer")
 	}
 	return s.jobs.Submit(target, p)
 }
@@ -145,6 +124,9 @@ func (s *Server) command(conn net.Conn, msg *imsg.Imsg) (*imsg.Imsg, error) {
 		if err != nil {
 			return nil, err
 		}
+	}
+	if j.Info().Kind == "transfer" {
+		return nil, protocol.Errorf(protocol.InvalidParams, "transfers have no retained output or wait result")
 	}
 	gone := make(chan struct{})
 	if wait || q.Follow {

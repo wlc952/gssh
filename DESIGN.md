@@ -58,7 +58,7 @@ Batch workers process a bounded number of hosts concurrently and publish results
 
 SCP-style transfers use a dedicated SFTP channel on an existing SSH session. Directory sync checks content with SHA-256 before skipping size and whole-second mtime matches. A verified strict prefix permits resume. Downloads use platform-specific safe filesystem helpers. The `-t` or `--timeout` option, explicit cancellation and disconnect close the transfer channel independently of the shared transport. Transfer IDs share the active command namespace. Completed transfers do not create command history.
 
-See [README.md](README.md) for usage and [SCENARIOS.md](SCENARIOS.md) for client workflows.
+See [README.md](README.md) for usage and client workflows.
 
 ## Resource policy
 
@@ -73,3 +73,7 @@ A local checkpoint saves the destination, UUID, cancellation request and cursors
 ## Filtered snapshots
 
 The log length word now reserves bit 30 for a following eight-byte Unix millisecond timestamp. Legacy records without this bit remain readable. Each stream is matched separately with Go regular expressions and merged context ranges. Search concurrency is bounded to limit memory pressure. An unpositioned search scans retained history before applying the output budget. A positioned search consumes at most one input page and returns its original byte cursor. The compact response omits empty streams and redundant metadata.
+
+## Task index
+
+Commands and active transfers share an ID registry, a bounded active set and a chronological index. An exclusive ID cursor uses binary search. Finished commands without remaining output can move to a cold metadata file. Startup indexes its filename, loading the record on demand. An archived ID remains unavailable until explicitly forgotten. Transfers leave the registry as soon as their RPC finishes.

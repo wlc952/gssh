@@ -16,7 +16,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v1.0.1"
+	version    = "v1.1.0"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands
@@ -186,7 +186,7 @@ func printUsage() {
   gssh run [flags] command               Run on this machine
   gssh batch -f hosts [--parallel N] [flags] -- command
 
-  gssh tasks [--all] [--limit N]         Active tasks or recent history
+  gssh tasks [--all] [--limit N] [--before ID]         Active tasks or recent history
   gssh task ID                           Status and exit code
   gssh logs ID [--tail N | --offset N] [--max-output 64K] [--raw | --follow]
   gssh logs ID [--grep REGEX -C N] [--since 5m] [--stderr|--stdout] [--after N]

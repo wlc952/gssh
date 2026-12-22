@@ -14,10 +14,11 @@ import (
 )
 
 type limits struct {
-	running int
-	age     time.Duration
-	budget  int64
-	used    atomic.Int64
+	archiveAge time.Duration
+	running    int
+	age        time.Duration
+	budget     int64
+	used       atomic.Int64
 }
 
 func readLimits() (*limits, error) {
@@ -28,6 +29,7 @@ func readLimits() (*limits, error) {
 		{"GSSH_MAX_TASKS", 32, 100000},
 		{"GSSH_LOG_MIB", 512, 1 << 30},
 		{"GSSH_LOG_DAYS", 7, 100000},
+		{"GSSH_ARCHIVE_DAYS", 30, 100000},
 	}
 	for i, v := range values {
 		if s := os.Getenv(v.name); s != "" {
@@ -38,7 +40,7 @@ func readLimits() (*limits, error) {
 			values[i].value = n
 		}
 	}
-	return &limits{running: int(values[0].value), budget: values[1].value << 20, age: time.Duration(values[2].value) * 24 * time.Hour}, nil
+	return &limits{archiveAge: time.Duration(values[3].value) * 24 * time.Hour, running: int(values[0].value), budget: values[1].value << 20, age: time.Duration(values[2].value) * 24 * time.Hour}, nil
 }
 
 func (l *limits) reserve(n int64) bool {
@@ -102,11 +104,20 @@ func (m *Manager) prune(now time.Time) {
 	}
 	sort.Slice(finished, func(i, j int) bool { return finished[i].info.FinishedAt.Before(*finished[j].info.FinishedAt) })
 	for _, j := range finished {
-		if now.Sub(*j.info.FinishedAt) < m.limits.age && m.limits.used.Load() <= m.limits.budget*3/4 {
+		if now.Sub(*j.info.FinishedAt) < min(m.limits.age, m.limits.archiveAge) && m.limits.used.Load() <= m.limits.budget*3/4 {
 			break
 		}
-		if err := j.expire(); err != nil {
-			log.Printf("expire task logs: %v", err)
+		age := now.Sub(*j.info.FinishedAt)
+		if age >= m.limits.age || m.limits.used.Load() > m.limits.budget*3/4 {
+			if err := j.expire(); err != nil {
+				log.Printf("expire task logs: %v", err)
+				continue
+			}
+		}
+		if age >= m.limits.archiveAge {
+			if err := m.archive(j); err != nil {
+				log.Printf("archive task: %v", err)
+			}
 		}
 	}
 }

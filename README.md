@@ -130,7 +130,7 @@ daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消普通�
 - `tasks` 和连接结果默认返回 JSON。批处理按完成顺序返回。命令默认按预算截取结果，之前依赖全部文本的管道可用 `--raw`。
 - `-S` 放在子命令之前。可用 `gssh completion bash|zsh|fish` 重新生成补全脚本。
 
-更多示例见 [SCENARIOS.md](SCENARIOS.md)，实现见 [DESIGN.md](DESIGN.md)。开发检查使用 `go test -race ./...` 和 `go vet ./...`。
+实现见 [DESIGN.md](DESIGN.md)。开发检查使用 `go test -race ./...` 和 `go vet ./...`。
 
 ## 实机验证
 
@@ -146,7 +146,7 @@ daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消普通�
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| GSSH_MAX_TASKS | 32 | 此 daemon 的并发命令上限 |
+| GSSH_MAX_TASKS | 32 | 此 daemon 的并发命令与传输总上限 |
 | GSSH_LOG_MIB | 512 | 本地任务输出文件的总 MiB 配额，包含帧头，不含元数据和审计 |
 | GSSH_LOG_DAYS | 7 | 完成任务的输出保留天数 |
 
@@ -235,3 +235,9 @@ gssh logs build-42 --after 8192
 ## 安装和卸载
 
 `make install` 默认安装到 `~/.local/bin/gssh`，可通过 `make install PREFIX="$HOME/.venv"` 自定义。Fish 用户可以执行 `make install-fish`，默认写入 `~/.local/share/fish/vendor_completions.d/gssh.fish`。可分别使用 `make uninstall` 和 `make uninstall-fish` 删除安装的文件。自定义安装时请使用相同的 PREFIX。卸载会保留任务记录和用户配置。
+
+## 任务历史与归档
+
+`gssh tasks --all --limit 20` 从最新任务开始列出。将最后一条的 ID 传给 `gssh tasks --all --limit 20 --before ID` 继续读取，不包含游标所在记录。游标被删除时重新查询第一页。传输和命令共享活动任务上限，传输结束后释放 ID。
+
+设置 daemon 环境变量 `GSSH_ARCHIVE_DAYS` 可调整普通任务元数据归档期限，默认 30 天。已完成、无剩余日志且无存储错误的普通命令会移动到归档目录，历史查询按需读取，仍需 `forget` 释放 ID。持久任务保留远端清理信息。

@@ -79,7 +79,7 @@ func (m *Manager) launch(ctx context.Context, j *Job, target session.Session, p 
 	j.mu.Unlock()
 	res := ref.Launch(ctx, target, p)
 	if res.Err != nil && res.NotStarted {
-		j.finish(res)
+		m.finish(j, res)
 		close(j.ready)
 		m.audit(j)
 		return
@@ -130,7 +130,7 @@ func (m *Manager) track(ctx context.Context, j *Job) {
 			if errors.Is(err, remote.ErrMissing) {
 				missing++
 				if missing >= 3 {
-					j.finish(exec.Outcome{Err: err, Uncertain: true})
+					m.finish(j, exec.Outcome{Err: err, Uncertain: true})
 					m.audit(j)
 					return
 				}
@@ -162,7 +162,7 @@ func (m *Manager) track(ctx context.Context, j *Job) {
 			outcome.Err = errors.New("remote supervisor lost before exit status")
 			outcome.Uncertain = true
 		}
-		j.finish(outcome)
+		m.finish(j, outcome)
 		m.audit(j)
 		return
 	}

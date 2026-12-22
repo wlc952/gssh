@@ -92,8 +92,8 @@ func help() helpDocument {
 			{Name: "exec", Usage: "gssh exec [-n session] [flags] command", Description: "Execute in a session", Flags: named},
 			{Name: "run", Usage: "gssh run [flags] command", Description: "Execute locally", Flags: command},
 			{Name: "ssh-style", Usage: "gssh user@host|alias [flags] [command]", Description: "Connect and optionally execute", Flags: append(named, ssh...)},
-			{Name: "tasks", Usage: "gssh tasks [--all] [--limit N]", Description: "List active jobs or recent history", Flags: []helpFlag{
-				jsonOut, {"--all", "bool", "", "Include finished commands"}, {"--limit", "int", "0", "Maximum entries, newest first"},
+			{Name: "tasks", Usage: "gssh tasks [--all] [--limit N] [--before ID]", Description: "List active jobs or recent history", Flags: []helpFlag{
+				jsonOut, {"--before", "string", "", "Exclusive history ID cursor"}, {"--all", "bool", "", "Include finished commands"}, {"--limit", "int", "0", "Maximum entries, newest first"},
 			}},
 			{Name: "task", Usage: "gssh task ID", Description: "Inspect task status", Flags: []helpFlag{jsonOut}},
 			{Name: "logs", Usage: "gssh logs ID [flags]", Description: "Read task output", Flags: append([]helpFlag{

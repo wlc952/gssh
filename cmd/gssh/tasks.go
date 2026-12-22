@@ -258,13 +258,14 @@ func handleTasks(args []string) error {
 	fs := newFlags("tasks")
 	var p protocol.ListTasks
 	fs.Bool("json", false, "JSON output (default)")
+	fs.StringVar(&p.Before, "before", "", "Return jobs created before this ID")
 	fs.BoolVar(&p.All, "all", false, "Include completed commands")
 	fs.IntVar(&p.Limit, "limit", 0, "Maximum entries, newest first")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || p.Limit < 0 {
-		return fmt.Errorf("usage: gssh tasks [--all] [--limit N]")
+		return fmt.Errorf("usage: gssh tasks [--all] [--limit N] [--before ID]")
 	}
 	data, err := sendRequest(protocol.MsgTaskList, p)
 	if err != nil {

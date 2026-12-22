@@ -1,6 +1,6 @@
 # Development notes
 
-gssh is a single non-interactive CLI and local daemon for SSH and local tasks. The CLI auto-starts the daemon for operations that need it. See [DESIGN.md](DESIGN.md) for the protocol, state transitions, storage and shutdown semantics. README.md and SCENARIOS.md are in Chinese. DESIGN.md is in English.
+gssh is a single non-interactive CLI and local daemon for SSH and local tasks. The CLI auto-starts the daemon for operations that need it. See [DESIGN.md](DESIGN.md) for the protocol, state transitions, storage and shutdown semantics. README.md and API.md are in Chinese. DESIGN.md is in English.
 
 ## Checks
 

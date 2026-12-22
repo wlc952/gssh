@@ -14,6 +14,7 @@ import (
 	"gssh/internal/protocol"
 	"gssh/internal/session"
 	sshclient "gssh/internal/ssh"
+	"gssh/internal/task"
 	"gssh/internal/transfer"
 	"gssh/pkg/imsg"
 )
@@ -35,39 +36,6 @@ func TestStopIsIdempotent(t *testing.T) {
 	if err := srv.Stop(); err != nil {
 		t.Fatalf("second Stop failed: %v", err)
 	}
-}
-
-func TestMonitorConnDisconnectCancelsQuietStream(t *testing.T) {
-	serverConn, clientConn := net.Pipe()
-	cancel := make(chan struct{})
-	done := make(chan struct{})
-	monitorDone := make(chan struct{})
-	go monitorConnDisconnect(serverConn, cancel, done, monitorDone)
-	_ = clientConn.Close()
-	select {
-	case <-cancel:
-	case <-time.After(2 * time.Second):
-		t.Fatal("connection disconnect did not cancel stream")
-	}
-	close(done)
-	<-monitorDone
-	_ = serverConn.Close()
-}
-
-func TestRegisterTaskRejectsDuplicateID(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	s := NewServer(filepath.Join(t.TempDir(), "gssh.sock"))
-	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
-	first, err := s.registerTask("same", serverConn, "test")
-	if err != nil || first == nil {
-		t.Fatalf("first registration failed: %v", err)
-	}
-	if second, err := s.registerTask("same", serverConn, "test"); err == nil || second != nil {
-		t.Fatalf("duplicate registration should fail, got cancel=%v err=%v", second, err)
-	}
-	s.unregisterTask("same", serverConn)
 }
 
 func TestSCPTaskTimeoutCancelsTransfer(t *testing.T) {
@@ -117,10 +85,7 @@ func TestSCPTaskTimeoutCancelsTransfer(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed-out transfer handler did not finish")
 	}
-	srv.taskMu.Lock()
-	_, stillActive := srv.activeTask[params.TaskID]
-	srv.taskMu.Unlock()
-	if stillActive {
+	if _, err := srv.jobs.Get(params.TaskID); err == nil {
 		t.Fatal("timed-out transfer remained registered")
 	}
 }
@@ -159,15 +124,19 @@ func TestCancelSCPTaskStopsTransfer(t *testing.T) {
 	if response.Type != protocol.MsgResult {
 		t.Fatalf("cancel response type = %d, want MsgResult", response.Type)
 	}
+	if err := clientConn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := imsg.ReadMessage(clientConn)
+	if err != nil || reply.Type != protocol.MsgError || !strings.Contains(string(reply.Payload), "transfer cancelled") {
+		t.Fatal(reply, err)
+	}
 	select {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("canceled transfer handler did not finish")
 	}
-	srv.taskMu.Lock()
-	_, stillActive := srv.activeTask[params.TaskID]
-	srv.taskMu.Unlock()
-	if stillActive {
+	if _, err := srv.jobs.Get(params.TaskID); err == nil {
 		t.Fatal("canceled transfer remained registered")
 	}
 }
@@ -199,10 +168,7 @@ func TestSCPClientDisconnectCancelsTransfer(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("disconnected transfer handler did not finish")
 	}
-	srv.taskMu.Lock()
-	_, stillActive := srv.activeTask[params.TaskID]
-	srv.taskMu.Unlock()
-	if stillActive {
+	if _, err := srv.jobs.Get(params.TaskID); err == nil {
 		t.Fatal("disconnected transfer remained registered")
 	}
 }
@@ -219,6 +185,12 @@ func newServerWithConnectingSession(t *testing.T) (*Server, chan struct{}, <-cha
 		<-releaseDial
 		return nil, fmt.Errorf("test dial released")
 	})
+	jobs, err := task.Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(jobs.Close)
+	srv.jobs = jobs
 	srv.sessions = manager
 	srv.transfer = transfer.NewService(manager)
 	connectDone := make(chan error, 1)
@@ -238,10 +210,7 @@ func waitForRegisteredTask(t *testing.T, srv *Server, taskID string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		srv.taskMu.Lock()
-		_, ok := srv.activeTask[taskID]
-		srv.taskMu.Unlock()
-		if ok {
+		if _, err := srv.jobs.Get(taskID); err == nil {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)

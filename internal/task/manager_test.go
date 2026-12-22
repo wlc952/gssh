@@ -50,7 +50,9 @@ func TestLifecycle(t *testing.T) {
 	if info.ExitCode == nil || *info.ExitCode != 7 || info.SafeToRetry || info.Status != protocol.Failed || info.ExecutionStarted == nil || !*info.ExecutionStarted {
 		t.Fatalf("unexpected result: %+v", info)
 	}
-	if len(m.List(false)) != 0 || len(m.List(true)) != 1 {
+	active, _ := m.List(protocol.ListTasks{})
+	history, _ := m.List(protocol.ListTasks{All: true})
+	if len(active) != 0 || len(history) != 1 {
 		t.Fatal("active/history filtering failed")
 	}
 	if _, err = m.Submit(nil, p); err == nil {
