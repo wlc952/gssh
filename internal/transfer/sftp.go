@@ -28,11 +28,6 @@ func NewService(sessions *session.Manager) *Service {
 	return &Service{sessions: sessions}
 }
 
-// Upload transfers files from local to remote.
-func (s *Service) Upload(sessionName, localPath, remotePath string) (*protocol.TransferResult, error) {
-	return s.UploadCancelable(sessionName, localPath, remotePath, nil)
-}
-
 // UploadCancelable transfers files and closes only its SFTP channel when the
 // caller cancels, preserving the shared SSH session.
 func (s *Service) UploadCancelable(sessionName, localPath, remotePath string, cancel <-chan struct{}) (*protocol.TransferResult, error) {
@@ -61,11 +56,6 @@ func (s *Service) UploadCancelable(sessionName, localPath, remotePath string, ca
 		Bytes:    bytes,
 		Duration: duration,
 	}, nil
-}
-
-// Download transfers files from remote to local.
-func (s *Service) Download(sessionName, remotePath, localPath string) (*protocol.TransferResult, error) {
-	return s.DownloadCancelable(sessionName, remotePath, localPath, nil)
 }
 
 // DownloadCancelable transfers files and closes only its SFTP channel when
@@ -735,17 +725,6 @@ func pathEscapesRoot(root, target string) bool {
 		return true
 	}
 	return rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
-func ensureLocalParentDir(localPath string) error {
-	parent := filepath.Dir(localPath)
-	if parent == "." {
-		return nil
-	}
-	if err := os.MkdirAll(parent, 0755); err != nil {
-		return fmt.Errorf("failed to create local parent directory %s: %w", parent, err)
-	}
-	return nil
 }
 
 // cleanRelPath cleans a root-relative path and rejects traversal above the

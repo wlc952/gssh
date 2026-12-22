@@ -214,7 +214,7 @@ func newServerWithConnectingSession(t *testing.T) (*Server, chan struct{}, <-cha
 	manager := session.NewManager()
 	releaseDial := make(chan struct{})
 	dialStarted := make(chan struct{})
-	manager.SetConnectFunc(func(string, string, int, sshclient.AuthConfig) (*sshclient.Client, error) {
+	manager.SetConnectFuncWithTimeout(func(string, string, int, sshclient.AuthConfig, time.Duration) (*sshclient.Client, error) {
 		close(dialStarted)
 		<-releaseDial
 		return nil, fmt.Errorf("test dial released")
@@ -223,7 +223,7 @@ func newServerWithConnectingSession(t *testing.T) (*Server, chan struct{}, <-cha
 	srv.transfer = transfer.NewService(manager)
 	connectDone := make(chan error, 1)
 	go func() {
-		_, err := manager.ConnectSSH("prod", "user", "host", 22, "", "")
+		_, err := manager.ConnectSSHWithTimeout("prod", "user", "host", 22, "", "", 0)
 		connectDone <- err
 	}()
 	select {

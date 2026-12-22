@@ -122,11 +122,11 @@ func TestSFTPSessionClosesChannelOnCancellation(t *testing.T) {
 	}
 }
 
-func TestEnsureLocalParentDirCreatesMissingDirectories(t *testing.T) {
+func TestDownloadParentCreatesMissingDirectories(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "nested", "dir", "file.txt")
 
-	if err := ensureLocalParentDir(target); err != nil {
-		t.Fatalf("ensureLocalParentDir failed: %v", err)
+	if _, _, _, err := prepareSingleFileDownloadTarget(target); err != nil {
+		t.Fatalf("prepareSingleFileDownloadTarget failed: %v", err)
 	}
 
 	if _, err := os.Stat(filepath.Dir(target)); err != nil {
@@ -134,9 +134,9 @@ func TestEnsureLocalParentDirCreatesMissingDirectories(t *testing.T) {
 	}
 }
 
-func TestEnsureLocalParentDirAllowsCurrentDirectory(t *testing.T) {
-	if err := ensureLocalParentDir("file.txt"); err != nil {
-		t.Fatalf("ensureLocalParentDir failed: %v", err)
+func TestDownloadParentAllowsCurrentDirectory(t *testing.T) {
+	if _, _, _, err := prepareSingleFileDownloadTarget("file.txt"); err != nil {
+		t.Fatalf("prepareSingleFileDownloadTarget failed: %v", err)
 	}
 }
 

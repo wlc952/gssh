@@ -80,7 +80,7 @@ func TestLifecycle(t *testing.T) {
 	if err != nil || string(page.Stdout) != "one\ntwo\n" || string(page.Stderr) != "warning\n" || !page.OutputTruncated || *page.ExitCode != 7 {
 		t.Fatalf("bad tail: %+v %v", page, err)
 	}
-	if err = m.Forget("build"); err != nil {
+	if err = m.Delete("build", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = os.Stat(root); !os.IsNotExist(err) {
@@ -114,7 +114,7 @@ func TestSimultaneousSubmissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.Forget(p.TaskID); err == nil {
+	if err = m.Delete(p.TaskID, false); err == nil {
 		t.Fatal("deleted running command")
 	}
 	if !j.Cancel() {

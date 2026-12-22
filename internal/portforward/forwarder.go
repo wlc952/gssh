@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"gssh/internal/protocol"
 	"gssh/internal/session"
 
 	"golang.org/x/crypto/ssh"
@@ -383,7 +384,7 @@ func NewService(sessions *session.Manager) *Service {
 const sessionReadyTimeout = 20 * time.Second
 
 // Add creates a new port forward for the given session.
-func (s *Service) Add(sessionName, forwardType string, localPort, remotePort int, bindAddr string) (*ForwardInfo, error) {
+func (s *Service) Add(sessionName, forwardType string, localPort, remotePort int, bindAddr string) (*protocol.ForwardInfo, error) {
 	sess, err := s.sessions.Get(sessionName)
 	if err != nil {
 		return nil, err
@@ -417,7 +418,7 @@ func (s *Service) Add(sessionName, forwardType string, localPort, remotePort int
 		return nil, err
 	}
 
-	return &ForwardInfo{
+	return &protocol.ForwardInfo{
 		ID:         forwarder.ID,
 		Session:    forwarder.Session,
 		Type:       forwarder.Type,
@@ -432,13 +433,13 @@ func defaultRemoteListenerFactory(client *ssh.Client, addr string) (net.Listener
 }
 
 // List returns all active port forwards.
-func (s *Service) List() []*ForwardInfo {
+func (s *Service) List() []*protocol.ForwardInfo {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	result := make([]*ForwardInfo, 0, len(s.forwards))
+	result := make([]*protocol.ForwardInfo, 0, len(s.forwards))
 	for _, f := range s.forwards {
-		result = append(result, &ForwardInfo{
+		result = append(result, &protocol.ForwardInfo{
 			ID:         f.ID,
 			Session:    f.Session,
 			Type:       f.Type,
@@ -495,14 +496,4 @@ func (s *Service) RestartAll(sessionName string, sshClient *ssh.Client) {
 			f.Restart(sshClient)
 		}
 	}
-}
-
-// ForwardInfo is the serialized representation of a port forward.
-type ForwardInfo struct {
-	ID         string `json:"id"`
-	Session    string `json:"session"`
-	Type       string `json:"type"`
-	LocalPort  int    `json:"local_port"`
-	RemotePort int    `json:"remote_port"`
-	BindAddr   string `json:"bind_addr,omitempty"`
 }

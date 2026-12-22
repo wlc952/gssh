@@ -227,13 +227,6 @@ func NewManager() *Manager {
 	}
 }
 
-// SetConnectFunc overrides the SSH dial function. Intended for tests.
-func (m *Manager) SetConnectFunc(f func(user, host string, port int, auth sshclient.AuthConfig) (*sshclient.Client, error)) {
-	m.connect = func(user, host string, port int, auth sshclient.AuthConfig, timeout time.Duration) (*sshclient.Client, error) {
-		return f(user, host, port, auth)
-	}
-}
-
 // SetConnectFuncWithTimeout overrides dialing for tests and custom transports.
 func (m *Manager) SetConnectFuncWithTimeout(f func(user, host string, port int, auth sshclient.AuthConfig, timeout time.Duration) (*sshclient.Client, error)) {
 	m.connect = f
@@ -242,11 +235,6 @@ func (m *Manager) SetConnectFuncWithTimeout(f func(user, host string, port int, 
 // awaitTimeout bounds how long AwaitClient waits for an in-flight dial.
 // The SSH dial timeout is 10s, so 20s gives ample headroom.
 const awaitTimeout = 20 * time.Second
-
-// ConnectSSH creates a new SSH session or returns an existing one.
-func (m *Manager) ConnectSSH(name, user, host string, port int, password, keyPath string, proxyJump ...string) (*SSHSession, error) {
-	return m.ConnectSSHWithTimeout(name, user, host, port, password, keyPath, 0, proxyJump...)
-}
 
 // ConnectSSHWithTimeout creates a session using the requested SSH handshake timeout.
 func (m *Manager) ConnectSSHWithTimeout(name, user, host string, port int, password, keyPath string, timeoutSeconds int, proxyJump ...string) (*SSHSession, error) {
@@ -478,14 +466,6 @@ func (m *Manager) Get(name string) (Session, error) {
 		return nil, fmt.Errorf("session not found")
 	}
 	return sess, nil
-}
-
-// GetDefault returns the default session.
-func (m *Manager) GetDefault() (Session, error) {
-	m.mu.RLock()
-	name := m.defaultName
-	m.mu.RUnlock()
-	return m.Get(name)
 }
 
 // GetDefaultName returns the default session name.

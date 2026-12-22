@@ -16,7 +16,7 @@ import (
 
 var (
 	socketPath string
-	version    = "v1.0.0"
+	version    = "v1.0.1"
 
 	// allowAutoStart controls whether CLI commands transparently spawn the
 	// daemon when its socket is missing or stale. Lifecycle commands

@@ -257,8 +257,6 @@ func (m *Manager) List(all bool) []protocol.TaskInfo {
 	return jobs
 }
 
-func (m *Manager) Forget(id string) error { return m.Delete(id, false) }
-
 func (m *Manager) Delete(id string, localOnly bool) error {
 	j, err := m.Get(id)
 	if err != nil {

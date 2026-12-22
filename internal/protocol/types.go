@@ -15,7 +15,6 @@ type SessionInfo struct {
 	User      string `json:"user"`
 	Port      int    `json:"port,omitempty"`
 	Status    string `json:"status"`
-	KeyPath   string `json:"key_path,omitempty"`
 	CreatedAt int64  `json:"created_at"` // Unix timestamp
 }
 

@@ -231,3 +231,7 @@ gssh logs build-42 --after 8192
 | gssh 复用会话 | 98.57 ms | 112.74 ms |
 
 在该环境中 ControlMaster 的短命令延迟最低。网络、认证方式、磁盘和远端负载都会影响结果。可用 `python3 scripts/benchmark.py host-alias -n 100` 在允许测试的主机上复测。
+
+## 安装和卸载
+
+`make install` 默认安装到 `~/.local/bin/gssh`，可通过 `make install PREFIX="$HOME/.venv"` 自定义。Fish 用户可以执行 `make install-fish`，默认写入 `~/.local/share/fish/vendor_completions.d/gssh.fish`。可分别使用 `make uninstall` 和 `make uninstall-fish` 删除安装的文件。自定义安装时请使用相同的 PREFIX。卸载会保留任务记录和用户配置。

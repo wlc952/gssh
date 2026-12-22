@@ -11,7 +11,7 @@ import (
 
 func TestCheckAndReconnectFailureReturnsBackoff(t *testing.T) {
 	mgr := session.NewManager()
-	mgr.SetConnectFunc(func(user, host string, port int, auth sshclient.AuthConfig) (*sshclient.Client, error) {
+	mgr.SetConnectFuncWithTimeout(func(user, host string, port int, auth sshclient.AuthConfig, timeout time.Duration) (*sshclient.Client, error) {
 		return nil, fmt.Errorf("dial failed")
 	})
 	mgr.RegisterOfflineSession("prod", "root", "example.com", 22, "", time.Now())
