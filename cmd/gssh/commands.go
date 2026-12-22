@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -443,10 +444,18 @@ func handleSCP(args []string) error {
 		return fmt.Errorf("empty remote path: specify one explicitly (e.g. %s:/var/log/app.log)", srcSess)
 	}
 
+	local := fs.Arg(0)
+	if srcRemote {
+		local = fs.Arg(1)
+	}
+	absolute, err := filepath.Abs(local)
+	if err != nil {
+		return err
+	}
 	params := protocol.SCPParams{
 		TaskID:   taskOrNew(*taskID),
 		Name:     dstSess,
-		Source:   fs.Arg(0),
+		Source:   absolute,
 		Dest:     dstPath,
 		IsUpload: true,
 		Timeout:  *timeout,
@@ -458,7 +467,7 @@ func handleSCP(args []string) error {
 			Timeout:  *timeout,
 			Name:     srcSess,
 			Source:   srcPath,
-			Dest:     fs.Arg(1),
+			Dest:     absolute,
 			IsUpload: false,
 		}
 	}

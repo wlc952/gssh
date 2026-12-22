@@ -22,6 +22,9 @@ jobs:
           - goos: linux
             goarch: arm64
             archive: tar.gz
+          - goos: linux
+            goarch: riscv64
+            archive: tar.gz
           - goos: darwin
             goarch: amd64
             archive: tar.gz

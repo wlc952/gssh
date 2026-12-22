@@ -85,6 +85,12 @@ func (f sshFlags) connect(dest, name, password string) (protocol.SessionInfo, er
 	if name == "" && !strings.Contains(dest, "@") && host != dest {
 		name = dest
 	}
+	if key != "" && !strings.HasPrefix(key, "~") {
+		key, err = filepath.Abs(key)
+		if err != nil {
+			return info, err
+		}
+	}
 	params := protocol.ConnectParams{Name: name, User: user, Host: host, Port: port, Password: password, KeyPath: key, ProxyJump: jump, Timeout: f.timeout}
 	data, err := sendRequestWithTimeout(protocol.MsgConnect, params, connectRPCDeadline(f.timeout))
 	if err != nil {

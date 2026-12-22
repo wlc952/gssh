@@ -129,3 +129,7 @@ daemon 按需启动，`gssh ping` 检查运行状态。`gssh stop` 取消运行�
 - `-S` 放在子命令之前。可用 `gssh completion bash|zsh|fish` 重新生成补全脚本。
 
 更多示例见 [SCENARIOS.md](SCENARIOS.md)，实现见 [DESIGN.md](DESIGN.md)。开发检查使用 `go test -race ./...` 和 `go vet ./...`。
+
+## 实机验证
+
+`make build` 后，可选执行 `python3 scripts/platform_test.py host-a host-b`。请传入允许测试的 SSH 别名。脚本用临时 HOME 隔离 daemon 和任务记录，通过本机 SSH 配置连接，验证后台任务、退出码、日志分页、标准输入、批量执行和历史恢复。常规 CI 只使用本机回环测试环境。版本记录见 [CHANGELOG.md](CHANGELOG.md)。
